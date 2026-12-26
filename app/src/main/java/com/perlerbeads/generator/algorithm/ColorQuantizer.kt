@@ -15,9 +15,7 @@ object ColorQuantizer {
 
     private data class ColorPoint(
         val rgb: RgbColor,
-        val l: Double,
-        val a: Double,
-        val b: Double,
+        val lab: Oklab,
         val count: Int
     )
 
@@ -34,16 +32,16 @@ object ColorQuantizer {
         fun recalculateBounds() {
             count = points.sumOf { it.count }
             if (points.isEmpty()) return
-            minL = points[0].l; maxL = points[0].l
-            minA = points[0].a; maxA = points[0].a
-            minB = points[0].b; maxB = points[0].b
+            minL = points[0].lab.l; maxL = points[0].lab.l
+            minA = points[0].lab.a; maxA = points[0].lab.a
+            minB = points[0].lab.b; maxB = points[0].lab.b
             for (p in points) {
-                if (p.l < minL) minL = p.l
-                if (p.l > maxL) maxL = p.l
-                if (p.a < minA) minA = p.a
-                if (p.a > maxA) maxA = p.a
-                if (p.b < minB) minB = p.b
-                if (p.b > maxB) maxB = p.b
+                if (p.lab.l < minL) minL = p.lab.l
+                if (p.lab.l > maxL) maxL = p.lab.l
+                if (p.lab.a < minA) minA = p.lab.a
+                if (p.lab.a > maxA) maxA = p.lab.a
+                if (p.lab.b < minB) minB = p.lab.b
+                if (p.lab.b > maxB) maxB = p.lab.b
             }
         }
 
@@ -107,7 +105,7 @@ object ColorQuantizer {
                 }
             }
         }
-        if (freqMap.isEmpty()) return fullPalette
+        if (freqMap.isEmpty()) return fullPalette.take(maxColors)
 
         // 若原图实际颜色种类本就小于等于限制，直接映射即可
         val distinctColors = freqMap.keys.toList()
@@ -119,7 +117,7 @@ object ColorQuantizer {
         // 2. 转换至 Oklab 空间并构造点集
         val points = distinctColors.map { rgb ->
             val lab = ColorMath.rgbToOklab(rgb)
-            ColorPoint(rgb, lab.l, lab.a, lab.b, freqMap[rgb] ?: 1)
+            ColorPoint(rgb, lab, freqMap.getValue(rgb))
         }.toMutableList()
 
         // 3. 中位切割细分箱体
@@ -133,9 +131,9 @@ object ColorQuantizer {
 
             val axis = splittable.longestAxis
             when (axis) {
-                0 -> splittable.points.sortBy { it.l }
-                1 -> splittable.points.sortBy { it.a }
-                else -> splittable.points.sortBy { it.b }
+                0 -> splittable.points.sortBy { it.lab.l }
+                1 -> splittable.points.sortBy { it.lab.a }
+                else -> splittable.points.sortBy { it.lab.b }
             }
 
             // 按频次权重寻找中位数切分点
@@ -166,15 +164,78 @@ object ColorQuantizer {
             selected.add(closest)
         }
 
-        // 若投影去重后超过上限（罕见），按箱体像素数量从大到小取前 maxColors
-        val result = selected.toList()
-        return if (result.size > targetK) {
-            result.take(targetK)
-        } else if (result.isEmpty()) {
-            fullPalette
-        } else {
-            result
+        return refinePalette(points, selected.toList(), fullPalette, targetK)
+    }
+
+    /**
+     * 固定分组时，离加权 Oklab 质心最近的实体豆色使组内平方误差最小。
+     * 重新分配到最近色、合并重复色、增补色位都不会增加该误差。
+     */
+    private fun refinePalette(
+        points: List<ColorPoint>,
+        seeds: List<PaletteColor>,
+        palette: List<PaletteColor>,
+        limit: Int
+    ): List<PaletteColor> {
+        val labs = palette.map { ColorMath.rgbToOklab(it.rgb) }
+        fun nearest(target: Oklab): Int = labs.indices.minBy { labs[it].distanceSquared(target) }
+
+        var colors = seeds
+        // 中位切割的多个分组可能落到同一色号。优先补回可减少最多误差的原图颜色。
+        val nearestBead = IntArray(points.size) { -1 }
+        fun fillVacancies() {
+            if (colors.size >= limit) return
+            val seedLabs = colors.map { ColorMath.rgbToOklab(it.rgb) }
+            val errors = DoubleArray(points.size) { i ->
+                val lab = points[i].lab
+                if (nearestBead[i] < 0) nearestBead[i] = nearest(lab)
+                seedLabs.minOf { lab.distanceSquared(it) }
+            }
+            while (colors.size < limit) {
+                var bestGain = 0.0
+                var best = -1
+                for (i in points.indices) {
+                    val point = points[i]
+                    val candidate = nearestBead[i]
+                    val gain = point.count * (errors[i] - point.lab.distanceSquared(labs[candidate]))
+                    if (gain > bestGain) {
+                        bestGain = gain
+                        best = candidate
+                    }
+                }
+                if (best < 0) break
+                colors = colors + palette[best]
+                for (i in points.indices) {
+                    errors[i] = minOf(errors[i], points[i].lab.distanceSquared(labs[best]))
+                }
+            }
         }
+
+        fillVacancies()
+        repeat(4) {
+            val centers = colors.map { ColorMath.rgbToOklab(it.rgb) }
+            val weight = IntArray(centers.size)
+            val sumL = DoubleArray(centers.size)
+            val sumA = DoubleArray(centers.size)
+            val sumB = DoubleArray(centers.size)
+            for (p in points) {
+                val idx = centers.indices.minBy { centers[it].distanceSquared(p.lab) }
+                weight[idx] += p.count
+                sumL[idx] += p.lab.l * p.count
+                sumA[idx] += p.lab.a * p.count
+                sumB[idx] += p.lab.b * p.count
+            }
+            val previous = colors
+            colors = centers.indices.mapNotNull { idx ->
+                val w = weight[idx]
+                if (w == 0) return@mapNotNull null
+                val mean = Oklab(sumL[idx] / w, sumA[idx] / w, sumB[idx] / w)
+                palette[nearest(mean)]
+            }.distinct()
+            fillVacancies()
+            if (colors == previous) return colors
+        }
+        return colors
     }
 
     /**
@@ -237,13 +298,14 @@ object ColorQuantizer {
         for (candidateKey in sortedKeys) {
             val candidateColor = resolveColor(candidateKey) ?: continue
             var mergedInto: String? = null
+            var closestDistance = Double.POSITIVE_INFINITY
 
             for (mainKey in activeKeys) {
                 val mainColor = resolveColor(mainKey) ?: continue
                 val dist = ColorMath.oklabDistance(candidateColor.rgb, mainColor.rgb)
-                if (dist <= threshold) {
+                if (dist <= threshold && dist < closestDistance) {
                     mergedInto = mainKey
-                    break
+                    closestDistance = dist
                 }
             }
 

@@ -309,7 +309,7 @@ class AppRuntimeTest {
 
     @Test
     fun pixelation_withRealBitmap_respectsMaxColorsAndIslandCleanup() {
-        // 创建一个带有梯度与 1 格孤立白噪点的 16×16 Bitmap
+        // 16×16 多色图中放入一片红底，分别测试近色噪点和白色高光
         val bmp = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
         val colors = intArrayOf(
             0xFFFF0000.toInt(), 0xFF00FF00.toInt(), 0xFF0000FF.toInt(),
@@ -321,8 +321,9 @@ class AppRuntimeTest {
                 bmp.setPixel(x, y, colors[(x + y) % colors.size])
             }
         }
-        // 在红色区域 (2, 2) 置一个孤立噪点
-        bmp.setPixel(2, 2, 0xFFFFFFFF.toInt())
+        for (y in 0..5) for (x in 0..8) bmp.setPixel(x, y, colors[0])
+        bmp.setPixel(2, 2, 0xFFF01010.toInt())
+        bmp.setPixel(6, 2, 0xFFFFFFFF.toInt())
 
         val palette = listOf(
             PaletteColor("P01", "#FF0000", RgbColor(255, 0, 0)),
@@ -331,7 +332,8 @@ class AppRuntimeTest {
             PaletteColor("P04", "#FFFF00", RgbColor(255, 255, 0)),
             PaletteColor("P05", "#FF00FF", RgbColor(255, 0, 255)),
             PaletteColor("P06", "#00FFFF", RgbColor(0, 255, 255)),
-            PaletteColor("P07", "#FFFFFF", RgbColor(255, 255, 255))
+            PaletteColor("P07", "#FFFFFF", RgbColor(255, 255, 255)),
+            PaletteColor("P08", "#F01010", RgbColor(240, 16, 16))
         )
         val fallback = palette[0]
 
@@ -356,8 +358,9 @@ class AppRuntimeTest {
             bmp, 16, 16, palette, PixelationMode.DOMINANT, fallback,
             dithering = false, maxColors = 0, cleanupIslands = true
         )
-        // 原先 (2, 2) 是孤立白色 P07，清理后应被邻域主色取代
-        assertNotEquals("P07", cleaned[2][2].key)
+        assertEquals("P08", unconstrained[2][2].key)
+        assertEquals("P01", cleaned[2][2].key)
+        assertEquals("P07", cleaned[2][6].key)
     }
 
     @Test

@@ -31,11 +31,11 @@ fun findClosestPaletteColor(target: RgbColor, palette: List<PaletteColor>): Pale
 /**
  * 根据 Bitmap、网格尺寸、色板与模式计算像素网格。
  * 对应 pixelation.ts L162（calculatePixelGrid）。
- * 内部先 getPixels 读一次全图，再按窗口遍历，等价于网页版 getImageData。
+ * 按像素带读取原图，按覆盖面积和透明度计算每格代表色。
  *
  * @param dithering 开启 Floyd-Steinberg 误差扩散抖动（照片类图片过渡更自然）
  * @param maxColors 限制最大使用颜色数（0 为不限制，如 16/24/32/48）
- * @param cleanupIslands 是否自动清理孤立的 1 格噪点飞点
+ * @param cleanupIslands 是否自动清理孤立的 1～2 格近色杂点
  */
 fun calculatePixelGrid(
     bitmap: Bitmap,
@@ -49,47 +49,8 @@ fun calculatePixelGrid(
     cleanupIslands: Boolean = false,
     similarityThreshold: Int = 0
 ): Array<Array<MappedPixel>> {
-    // 性能关键保护：如果原图分辨率远超拼豆网格所需（如 3000x4000 照片），
-    // 自适应下采样到高质量超采样尺寸（每个格子对应 3~4 个采样像素，上限 800px），
-    // 既能保留全部微小特征与边缘轮廓，又彻底避免 1200 万像素在低端 CPU 上的 GC 卡顿与转圈。
-    val maxInputDim = maxOf(bitmap.width, bitmap.height)
-    val maxGridDim = maxOf(n, m)
-    val targetMaxDim = (maxGridDim * 3).coerceIn(300, 800)
-
-    val (workBmp, needRecycle) = if (maxInputDim > targetMaxDim * 1.25f) {
-        val scale = targetMaxDim.toFloat() / maxInputDim
-        val targetW = Math.max(n, Math.round(bitmap.width * scale).toInt())
-        val targetH = Math.max(m, Math.round(bitmap.height * scale).toInt())
-        val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
-        scaled to (scaled !== bitmap)
-    } else {
-        bitmap to false
-    }
-
-    val reps = Array(m) { arrayOfNulls<RgbColor>(n) }
-    val imgWidth = workBmp.width
-    val imgHeight = workBmp.height
-    val fullImage = IntArray(imgWidth * imgHeight)
-    workBmp.getPixels(fullImage, 0, imgWidth, 0, 0, imgWidth, imgHeight)
-
-    if (needRecycle && !workBmp.isRecycled) {
-        workBmp.recycle()
-    }
-
-    val cellWidthOriginal = imgWidth.toDouble() / n
-    val cellHeightOriginal = imgHeight.toDouble() / m
-
-    for (j in 0 until m) {
-        for (i in 0 until n) {
-            val startX = Math.floor(i * cellWidthOriginal).toInt()
-            val startY = Math.floor(j * cellHeightOriginal).toInt()
-            val endX = Math.min(imgWidth, Math.ceil((i + 1) * cellWidthOriginal).toInt())
-            val endY = Math.min(imgHeight, Math.ceil((j + 1) * cellHeightOriginal).toInt())
-            val cw = Math.max(1, endX - startX)
-            val ch = Math.max(1, endY - startY)
-
-            reps[j][i] = calculateCellRepresentativeColor(fullImage, imgWidth, startX, startY, cw, ch, mode)
-        }
+    val reps = sampleGrid(bitmap.width, bitmap.height, n, m, mode) { top, lines, buffer ->
+        bitmap.getPixels(buffer, 0, bitmap.width, 0, top, bitmap.width, lines)
     }
 
     // 1. 如果启用了受控色数限制且候选色大于上限，先由 Oklab 中位切割聚类计算优选子色板
@@ -138,9 +99,9 @@ fun calculatePixelGrid(
         grid = ColorQuantizer.mergeSimilarColors(grid, activePalette, similarityThreshold)
     }
 
-    // 4. 如果开启了噪点清理，平滑 1 格孤岛并保护连续线条与笔画
+    // 4. 如果开启了噪点清理，只平滑近色小块，保留高反差的眼睛、笔画和高光
     if (cleanupIslands) {
-        grid = IslandCleanup.cleanupSpeckles(grid, maxIslandSize = 1, protectDiagonalLines = true)
+        grid = IslandCleanup.cleanupSpeckles(grid, maxIslandSize = 2, maxColorDistance = 15.0)
     }
 
     return grid
@@ -196,76 +157,4 @@ fun quantizeWithDithering(
         }
     }
     return out
-}
-
-/** 计算单元代表色。对应 pixelation.ts L89（calculateCellRepresentativeColor）。 */
-private fun calculateCellRepresentativeColor(
-    data: IntArray,
-    imgWidth: Int,
-    startX: Int,
-    startY: Int,
-    width: Int,
-    height: Int,
-    mode: PixelationMode
-): RgbColor? {
-    var rSum = 0L
-    var gSum = 0L
-    var bSum = 0L
-    var pixelCount = 0
-
-    // 单元格内自适应采样步长：每个格子最多采样 8x8 = 64 个点即可完美识别主色，消除过密采样的性能惩罚
-    val stepX = maxOf(1, width / 8)
-    val stepY = maxOf(1, height / 8)
-
-    val colorCounts = HashMap<Int, Int>()
-    var dominantKey: Int? = null
-    var maxCount = 0
-
-    val endX = startX + width
-    val endY = startY + height
-    var y = startY
-    while (y < endY) {
-        var x = startX
-        while (x < endX) {
-            val argb = data[y * imgWidth + x]
-            val alpha = (argb ushr 24) and 0xFF
-            if (alpha >= 128) {
-                val r = (argb ushr 16) and 0xFF
-                val g = (argb ushr 8) and 0xFF
-                val b = argb and 0xFF
-                pixelCount++
-                if (mode == PixelationMode.AVERAGE) {
-                    rSum += r
-                    gSum += g
-                    bSum += b
-                } else {
-                    // 原生 Int 键，0 字符串分配与 0 装箱损耗
-                    val key = (r shl 16) or (g shl 8) or b
-                    val c = (colorCounts[key] ?: 0) + 1
-                    colorCounts[key] = c
-                    if (c > maxCount) {
-                        maxCount = c
-                        dominantKey = key
-                    }
-                }
-            }
-            x += stepX
-        }
-        y += stepY
-    }
-    if (pixelCount == 0) return null
-    return if (mode == PixelationMode.AVERAGE) {
-        RgbColor(
-            Math.round(rSum.toDouble() / pixelCount).toInt(),
-            Math.round(gSum.toDouble() / pixelCount).toInt(),
-            Math.round(bSum.toDouble() / pixelCount).toInt()
-        )
-    } else {
-        dominantKey?.let {
-            val r = (it ushr 16) and 0xFF
-            val g = (it ushr 8) and 0xFF
-            val b = it and 0xFF
-            RgbColor(r, g, b)
-        }
-    }
 }

@@ -1,7 +1,6 @@
 package com.perlerbeads.generator.algorithm
 
 import com.perlerbeads.generator.model.MappedPixel
-import com.perlerbeads.generator.model.RgbColor
 import com.perlerbeads.generator.model.TRANSPARENT_KEY
 
 /**
@@ -10,7 +9,7 @@ import com.perlerbeads.generator.model.TRANSPARENT_KEY
  * 核心目标：
  * 1. 消除手工痛点：清理因图像缩放或 JPEG 伪影产生的 1~2 格孤立杂色点，避免玩家为 1 颗豆专门拆一包。
  * 2. 细线保护（Thinlines Protection）：识别对角线连续的单像素描边线条，保护艺术轮廓不被误抹。
- * 3. 确定性与安全性：纯 Kotlin 实现，深拷贝输入矩阵，提供原地或复制处理。
+ * 3. 确定性与安全性：基于原图做判断，返回新矩阵。
  */
 object IslandCleanup {
 
@@ -20,25 +19,22 @@ object IslandCleanup {
      * @param cells 输入网格矩阵
      * @param maxIslandSize 孤岛阈值（1 表示仅清理单格孤立点；2 表示清理 1~2 格连通块；<=0 表示不清理）
      * @param protectDiagonalLines 是否保护 8-邻域对角连续细线（默认 true）
+     * @param maxColorDistance 自动清理时限制与目标色的感知色差，手动清理默认不限
      * @return 清理后的新网格矩阵
      */
     fun cleanupSpeckles(
         cells: Array<Array<MappedPixel>>,
         maxIslandSize: Int = 2,
-        protectDiagonalLines: Boolean = true
+        protectDiagonalLines: Boolean = true,
+        maxColorDistance: Double = Double.POSITIVE_INFINITY
     ): Array<Array<MappedPixel>> {
         val m = cells.size
         if (m == 0 || maxIslandSize <= 0) return cells
         val n = cells[0].size
         if (n == 0) return cells
 
-        // 深拷贝一份新矩阵，避免修改源数据
-        val out = Array(m) { r ->
-            Array(n) { c ->
-                val p = cells[r][c]
-                MappedPixel(p.key, p.colorHex, p.isExternal)
-            }
-        }
+        // 只从原图判断连通性和投票，避免先处理的格子改变后续决定。
+        val out = Array(m) { cells[it].copyOf() }
 
         val visited = Array(m) { BooleanArray(n) }
         val dr = intArrayOf(-1, 1, 0, 0)
@@ -48,10 +44,12 @@ object IslandCleanup {
         val dr8 = intArrayOf(-1, -1, -1, 0, 0, 1, 1, 1)
         val dc8 = intArrayOf(-1, 0, 1, -1, 1, -1, 0, 1)
 
+        val islands = mutableListOf<List<Pair<Int, Int>>>()
+        val unstable = Array(m) { BooleanArray(n) }
         for (r in 0 until m) {
             for (c in 0 until n) {
                 if (visited[r][c]) continue
-                val start = out[r][c]
+                val start = cells[r][c]
                 if (start.isExternal || start.key == TRANSPARENT_KEY) {
                     visited[r][c] = true
                     continue
@@ -72,7 +70,7 @@ object IslandCleanup {
                         val nr = cr + dr[d]
                         val nc = cc + dc[d]
                         if (nr in 0 until m && nc in 0 until n && !visited[nr][nc]) {
-                            val neighbor = out[nr][nc]
+                            val neighbor = cells[nr][nc]
                             if (!neighbor.isExternal && neighbor.key == compKey) {
                                 visited[nr][nc] = true
                                 queue.add(Pair(nr, nc))
@@ -86,87 +84,54 @@ object IslandCleanup {
                     continue
                 }
 
-                // 3. 细线保护：若是 1 像素点，且在 8-邻域中拥有 >= 2 个同色邻居（呈对角线连续趋势），则认为是线条交叉或对角线
-                if (protectDiagonalLines && component.size == 1) {
-                    val (cr, cc) = component[0]
-                    var sameColorNeighbors8 = 0
-                    for (d in 0 until 8) {
+                // 阶梯状笔画可能由多个两格小块斜接而成。
+                if (protectDiagonalLines && component.any { (cr, cc) ->
+                    dr8.indices.any { d ->
                         val nr = cr + dr8[d]
                         val nc = cc + dc8[d]
-                        if (nr in 0 until m && nc in 0 until n) {
-                            val neighbor = out[nr][nc]
-                            if (!neighbor.isExternal && neighbor.key == compKey) {
-                                sameColorNeighbors8++
-                            }
-                        }
+                        val other = cells.getOrNull(nr)?.getOrNull(nc)
+                        other != null && !other.isExternal && other.key == compKey &&
+                            (nr to nc) !in component
                     }
-                    if (sameColorNeighbors8 >= 1) {
-                        continue // 保护连续线条（包含对角线端点与节点）
-                    }
-                }
+                }) continue
 
-                // 4. 搜寻孤岛周围的外围相邻像素，统计主导颜色
-                val neighborFreq = HashMap<String, Int>()
-                val neighborHex = HashMap<String, String>()
+                islands.add(component)
+                for ((cr, cc) in component) unstable[cr][cc] = true
+            }
+        }
 
+        // 只向稳定的邻块合并，避免两个小块互相交换颜色。
+        for (component in islands) {
+            val (r, c) = component.first()
+            val start = cells[r][c]
+            val compKey = start.key
+            val votes = mutableMapOf<MappedPixel, Int>()
+            fun collect(rows: IntArray, cols: IntArray) {
                 for ((cr, cc) in component) {
-                    for (d in 0 until 4) {
-                        val nr = cr + dr[d]
-                        val nc = cc + dc[d]
-                        if (nr in 0 until m && nc in 0 until n) {
-                            val nb = out[nr][nc]
-                            if (nb.key != compKey && !nb.isExternal && nb.key != TRANSPARENT_KEY) {
-                                neighborFreq[nb.key] = (neighborFreq[nb.key] ?: 0) + 1
-                                neighborHex[nb.key] = nb.colorHex
-                            }
-                        }
-                    }
-                }
-
-                // 如果周围全是透明或边界，尝试寻找 8 邻域
-                if (neighborFreq.isEmpty()) {
-                    for ((cr, cc) in component) {
-                        for (d in 0 until 8) {
-                            val nr = cr + dr8[d]
-                            val nc = cc + dc8[d]
-                            if (nr in 0 until m && nc in 0 until n) {
-                                val nb = out[nr][nc]
-                                if (nb.key != compKey && !nb.isExternal && nb.key != TRANSPARENT_KEY) {
-                                    neighborFreq[nb.key] = (neighborFreq[nb.key] ?: 0) + 1
-                                    neighborHex[nb.key] = nb.colorHex
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 5. 多数投票 + 最小色差平滑替换
-                if (neighborFreq.isNotEmpty()) {
-                    val origRgb = hexToRgb(start.colorHex) ?: RgbColor(0, 0, 0)
-                    // 频次最多且感知色差最小者胜出
-                    val bestKey = neighborFreq.keys.maxWithOrNull { k1, k2 ->
-                        val f1 = neighborFreq[k1] ?: 0
-                        val f2 = neighborFreq[k2] ?: 0
-                        if (f1 != f2) {
-                            f1.compareTo(f2)
-                        } else {
-                            val rgb1 = hexToRgb(neighborHex[k1] ?: "#000000") ?: RgbColor(0, 0, 0)
-                            val rgb2 = hexToRgb(neighborHex[k2] ?: "#000000") ?: RgbColor(0, 0, 0)
-                            val d1 = ColorMath.oklabDistance(origRgb, rgb1)
-                            val d2 = ColorMath.oklabDistance(origRgb, rgb2)
-                            // 色差越小越优
-                            d2.compareTo(d1)
-                        }
-                    }
-
-                    if (bestKey != null) {
-                        val bestHex = neighborHex[bestKey] ?: start.colorHex
-                        for ((cr, cc) in component) {
-                            out[cr][cc] = MappedPixel(bestKey, bestHex, false)
-                        }
+                    for (d in rows.indices) {
+                        val nr = cr + rows[d]
+                        val nc = cc + cols[d]
+                        val nb = cells.getOrNull(nr)?.getOrNull(nc) ?: continue
+                        if (unstable[nr][nc] || nb.key == compKey || nb.isExternal || nb.key == TRANSPARENT_KEY) continue
+                        votes[nb] = (votes[nb] ?: 0) + 1
                     }
                 }
             }
+            collect(dr, dc)
+            if (votes.isEmpty()) collect(dr8, dc8)
+
+            val origRgb = hexToRgb(start.colorHex) ?: continue
+            fun distance(pixel: MappedPixel): Double {
+                val rgb = hexToRgb(pixel.colorHex) ?: return Double.POSITIVE_INFINITY
+                return ColorMath.oklabDistance(origRgb, rgb)
+            }
+            val best = votes.keys.minWithOrNull(
+                compareByDescending<MappedPixel> { votes.getValue(it) }
+                    .thenBy { distance(it) }.thenBy { it.key }
+            ) ?: continue
+            if (maxColorDistance.isFinite() &&
+                (votes.getValue(best) < 2 || distance(best) > maxColorDistance)) continue
+            for ((cr, cc) in component) out[cr][cc] = best
         }
 
         return out

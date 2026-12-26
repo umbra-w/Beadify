@@ -177,7 +177,7 @@ fun SettingsScreen(vm: AppViewModel) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("自动清理孤立飞点", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "自动平滑消除生成过程中 1 格孤立噪点，并保护连续线条（编辑页也可随时主动清理与撤回）",
+                        "合并 1～2 格的近色杂点，保留反差明显的眼睛和高光。编辑页可手动加强清理。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
