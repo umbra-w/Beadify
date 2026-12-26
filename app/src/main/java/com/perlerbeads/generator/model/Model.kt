@@ -38,9 +38,9 @@ enum class BeadBrand(
     }
 }
 
-/** 像素化模式：卡通（主导色）/ 真实（平均色）。 */
-enum class PixelationMode {
-    DOMINANT, AVERAGE
+/** 卡通和真实可手动开启传统抖动。其余模式自带映射策略。 */
+enum class PixelationMode(val classicDithering: Boolean = false) {
+    DOMINANT(true), AVERAGE(true), DETAIL, EASY, PIXEL_ART
 }
 
 /** 画板形状。 */

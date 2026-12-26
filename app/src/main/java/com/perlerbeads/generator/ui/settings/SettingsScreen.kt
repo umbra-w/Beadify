@@ -1,26 +1,26 @@
 package com.perlerbeads.generator.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -29,50 +29,75 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
+import com.perlerbeads.generator.algorithm.detectPixelWidth
+import com.perlerbeads.generator.model.ColorSystem
 import com.perlerbeads.generator.model.GridShape
 import com.perlerbeads.generator.model.PixelationMode
-import com.perlerbeads.generator.model.ColorSystem
 import com.perlerbeads.generator.navigation.Screen
 import com.perlerbeads.generator.ui.editor.AppViewModel
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
-/** 色板管理是设置页的子流程，返回时继续使用当前图片的未提交参数。 */
-data class PixelationDraft(
-    val granularity: Int,
-    val mode: PixelationMode,
-    val gridShape: GridShape,
-    val dithering: Boolean,
-    val maxColors: Int,
-    val similarityThreshold: Int,
-    val cleanupIslands: Boolean,
-    val circleOffsetX: Float,
-    val circleOffsetY: Float
-)
+// 快速拖动时最多只运行一次量化，取消的请求不会在后台堆积。
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val previewDispatcher = Dispatchers.Default.limitedParallelism(1)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(vm: AppViewModel) {
-    val draft = vm.settingsDraft
-    var granularity by remember { mutableIntStateOf((draft?.granularity ?: vm.settings.granularity).coerceIn(20, 200)) }
-    var mode by remember { mutableStateOf(draft?.mode ?: vm.settings.mode) }
-    var gridShape by remember { mutableStateOf(draft?.gridShape ?: vm.settings.gridShape) }
-    var dithering by remember { mutableStateOf(draft?.dithering ?: vm.settings.dithering) }
-    var maxColors by remember { mutableIntStateOf(draft?.maxColors ?: vm.settings.maxColors) }
-    var similarityThreshold by remember { mutableIntStateOf(draft?.similarityThreshold ?: vm.settings.similarityThreshold) }
-    var cleanupIslands by remember { mutableStateOf(draft?.cleanupIslands ?: vm.settings.cleanupIslands) }
-    var circleOffsetX by remember { mutableFloatStateOf(draft?.circleOffsetX ?: vm.settings.circleOffsetX) }
-    var circleOffsetY by remember { mutableFloatStateOf(draft?.circleOffsetY ?: vm.settings.circleOffsetY) }
+    val source = vm.bitmap ?: return
+    val initial = remember(source) { PixelationDraft.from(vm.settings) }
+    val draft = vm.settingsDraft ?: initial
+    val (granularity, mode, gridShape, dithering, maxColors, similarityThreshold,
+        cleanupIslands, circleOffsetX, circleOffsetY) = draft
+    val request = PatternRequest(source, vm.activePalette, draft)
+    var displayed by remember(source) { mutableStateOf<PreviewImage?>(null) }
+    var error by remember(request) { mutableStateOf<String?>(null) }
+    val ready = displayed?.result?.takeIf { it.request == request }
+    LaunchedEffect(request) {
+        if (request.palette.isEmpty()) {
+            displayed = null
+            return@LaunchedEffect
+        }
+        if (ready != null) return@LaunchedEffect
+        if (displayed != null) delay(150)
+        val previous = displayed?.result
+        try {
+            displayed = withContext(previewDispatcher) {
+                val result = request.render(previous)
+                PreviewImage(result, result.thumbnail().asImageBitmap())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            displayed = null
+            error = e.message ?: "预览失败，请调整参数"
+        }
+    }
+    var suggestedWidth by remember(source) { mutableStateOf<Int?>(null) }
+    var analyzed by remember(source) { mutableStateOf(false) }
+    if (mode == PixelationMode.PIXEL_ART && !analyzed) {
+        LaunchedEffect(source) {
+            suggestedWidth = withContext(Dispatchers.Default) {
+                detectPixelWidth(source.width, source.height) { top, lines, buffer ->
+                    source.getPixels(buffer, 0, source.width, 0, top, source.width, lines)
+                }
+            }
+            analyzed = true
+        }
+    }
     var onlyInStock by remember { mutableStateOf(vm.settings.onlyInStockGeneration) }
     var colorSystem by remember { mutableStateOf(vm.settings.colorSystem) }
 
@@ -85,14 +110,57 @@ fun SettingsScreen(vm: AppViewModel) {
             title = { Text("像素化设置") },
             navigationIcon = {
                 TextButton(onClick = { vm.goBack() }) { Text("返回") }
+            },
+            actions = {
+                Button(
+                    onClick = { ready?.let { vm.generate(it) } },
+                    enabled = !vm.processing && ready != null,
+                    modifier = Modifier.padding(end = 12.dp)
+                ) { Text("生成图纸") }
             }
+        )
+        PreviewPanel(
+            displayed = displayed,
+            updating = ready == null,
+            message = if (request.palette.isEmpty()) "无可用豆色，请检查色板和库存" else error
         )
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
+            Text("生成模式", style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val modes = listOf(
+                    PixelationMode.DETAIL to "精细还原",
+                    PixelationMode.EASY to "易拼模式",
+                    PixelationMode.PIXEL_ART to "像素画还原",
+                    PixelationMode.DOMINANT to "卡通（主色）",
+                    PixelationMode.AVERAGE to "真实（平均）"
+                )
+                modes.forEach { (option, label) ->
+                    FilterChip(
+                        enabled = !vm.processing,
+                        selected = mode == option,
+                        onClick = { vm.settingsDraft = draft.copy(mode = option) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Text(
+                when (mode) {
+                    PixelationMode.DETAIL -> "适合照片。只在平缓的区域轻微抖动，保留明暗层次和轮廓。"
+                    PixelationMode.EASY -> "让相近的颜色连成片，减少零散单颗。想再简化，可开启自动清理。"
+                    PixelationMode.PIXEL_ART -> "按格心取色，避开模糊边缘。规则放大的像素画建议使用整图。"
+                    PixelationMode.DOMINANT -> "保留大色块、细线和高光，适合卡通和插画。"
+                    PixelationMode.AVERAGE -> "按人眼感知混合颜色，限色时优先降低全图色差，适合照片。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(8.dp))
             // 粒度
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -100,62 +168,60 @@ fun SettingsScreen(vm: AppViewModel) {
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = { granularity-- }, enabled = !vm.processing && granularity > 20) {
+                IconButton(onClick = { vm.settingsDraft = draft.copy(granularity = granularity - 1) }, enabled = !vm.processing && granularity > 20) {
                     Icon(Icons.Filled.Remove, contentDescription = "减少一格")
                 }
-                IconButton(onClick = { granularity++ }, enabled = !vm.processing && granularity < 200) {
+                IconButton(onClick = { vm.settingsDraft = draft.copy(granularity = granularity + 1) }, enabled = !vm.processing && granularity < 200) {
                     Icon(Icons.Filled.Add, contentDescription = "增加一格")
                 }
             }
             Slider(
                 enabled = !vm.processing,
                 value = granularity.toFloat(),
-                onValueChange = { granularity = it.roundToInt() },
+                onValueChange = { vm.settingsDraft = draft.copy(granularity = it.roundToInt()) },
                 valueRange = 20f..200f
             )
 
-            Spacer(Modifier.height(16.dp))
-
-            // 模式
-            Text("像素化模式", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    enabled = !vm.processing,
-                    selected = mode == PixelationMode.DOMINANT,
-                    onClick = { mode = PixelationMode.DOMINANT },
-                    label = { Text("卡通（主色）") }
-                )
-                FilterChip(
-                    enabled = !vm.processing,
-                    selected = mode == PixelationMode.AVERAGE,
-                    onClick = { mode = PixelationMode.AVERAGE },
-                    label = { Text("真实（平均）") }
-                )
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            // 抖动过渡
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("抖动过渡", style = MaterialTheme.typography.titleMedium)
+            if (mode == PixelationMode.PIXEL_ART) {
+                val width = suggestedWidth
+                if (width != null && width != granularity) {
+                    OutlinedButton(
+                        onClick = { vm.settingsDraft = draft.copy(granularity = width) },
+                        enabled = !vm.processing
+                    ) { Text("采用检测到的 $width 格") }
+                } else {
                     Text(
-                        "适合部分照片渐变，可能增加单颗杂色。卡通图建议关闭。",
+                        when {
+                            !analyzed -> "正在检测原图网格…"
+                            width == null -> "未检测到稳定的网格，可手动调节宽度。"
+                            else -> "已匹配原图网格宽度"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(enabled = !vm.processing, checked = dithering, onCheckedChange = { dithering = it })
+            }
+            if (mode.classicDithering) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("抖动过渡", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "适合部分照片渐变，可能增加单颗杂色。卡通图建议关闭。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        enabled = !vm.processing, checked = dithering,
+                        onCheckedChange = { vm.settingsDraft = draft.copy(dithering = it) }
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
 
             // 受控色数限制 (Max Colors)
-            Text("色数控制 (Max Colors)", style = MaterialTheme.typography.titleMedium)
+            Text("色数上限", style = MaterialTheme.typography.titleMedium)
             Text(
                 "限制图纸使用的最大颜色数量，精简配料成本，突出画面主体",
                 style = MaterialTheme.typography.bodySmall,
@@ -177,7 +243,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     FilterChip(
                         enabled = !vm.processing,
                         selected = maxColors == limit,
-                        onClick = { maxColors = limit },
+                        onClick = { vm.settingsDraft = draft.copy(maxColors = limit) },
                         label = { Text(label) }
                     )
                 }
@@ -202,7 +268,7 @@ fun SettingsScreen(vm: AppViewModel) {
             Slider(
                 enabled = !vm.processing,
                 value = similarityThreshold.toFloat(),
-                onValueChange = { similarityThreshold = it.roundToInt() },
+                onValueChange = { vm.settingsDraft = draft.copy(similarityThreshold = it.roundToInt()) },
                 valueRange = 0f..60f,
                 steps = 11
             )
@@ -219,7 +285,7 @@ fun SettingsScreen(vm: AppViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(enabled = !vm.processing, checked = cleanupIslands, onCheckedChange = { cleanupIslands = it })
+                Switch(enabled = !vm.processing, checked = cleanupIslands, onCheckedChange = { vm.settingsDraft = draft.copy(cleanupIslands = it) })
             }
 
             Spacer(Modifier.height(16.dp))
@@ -234,19 +300,19 @@ fun SettingsScreen(vm: AppViewModel) {
                 FilterChip(
                     enabled = !vm.processing,
                     selected = gridShape == GridShape.SQUARE,
-                    onClick = { gridShape = GridShape.SQUARE },
+                    onClick = { vm.settingsDraft = draft.copy(gridShape = GridShape.SQUARE) },
                     label = { Text("方形") }
                 )
                 FilterChip(
                     enabled = !vm.processing,
                     selected = gridShape == GridShape.CIRCLE,
-                    onClick = { gridShape = GridShape.CIRCLE },
+                    onClick = { vm.settingsDraft = draft.copy(gridShape = GridShape.CIRCLE) },
                     label = { Text("圆形") }
                 )
             }
 
             // 圆形模式下显示圆板覆盖范围控制：
-            // 横图只有左右位置有意义，竖图只有上下位置有意义，接近正方形时无需调整
+            // 横图只有左右位置有意义，竖图只有上下位置有意义，行列数相等时无需调整
             if (gridShape == GridShape.CIRCLE) {
                 Spacer(Modifier.height(12.dp))
                 Text("圆形画板覆盖范围", style = MaterialTheme.typography.titleMedium)
@@ -255,22 +321,21 @@ fun SettingsScreen(vm: AppViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                val imgAspect = vm.bitmap?.let { it.height.toFloat() / it.width.toFloat() } ?: 1f
-                if (imgAspect > 1.05f) {
+                if (request.rows > granularity) {
                     Text(
                         "图案比圆形画板高，选择圆板圈住图案的哪一段：${describeCircleOffset(circleOffsetY, true)}",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Slider(enabled = !vm.processing, value = circleOffsetY, onValueChange = { circleOffsetY = it }, valueRange = 0f..1f)
-                } else if (imgAspect < 0.95f) {
+                    Slider(enabled = !vm.processing, value = circleOffsetY, onValueChange = { vm.settingsDraft = draft.copy(circleOffsetY = it) }, valueRange = 0f..1f)
+                } else if (request.rows < granularity) {
                     Text(
                         "图案比圆形画板宽，选择圆板圈住图案的哪一段：${describeCircleOffset(circleOffsetX, false)}",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Slider(enabled = !vm.processing, value = circleOffsetX, onValueChange = { circleOffsetX = it }, valueRange = 0f..1f)
+                    Slider(enabled = !vm.processing, value = circleOffsetX, onValueChange = { vm.settingsDraft = draft.copy(circleOffsetX = it) }, valueRange = 0f..1f)
                 } else {
                     Text(
-                        "图案接近正方形，圆板可完整覆盖，无需调整",
+                        "圆板居中取景，预览和用量只包含圆内的格子。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -358,10 +423,6 @@ fun SettingsScreen(vm: AppViewModel) {
                 OutlinedButton(
                     enabled = !vm.processing,
                     onClick = {
-                        vm.settingsDraft = PixelationDraft(
-                            granularity, mode, gridShape, dithering, maxColors,
-                            similarityThreshold, cleanupIslands, circleOffsetX, circleOffsetY
-                        )
                         vm.navigate(Screen.Palette)
                     }
                 ) {
@@ -379,41 +440,10 @@ fun SettingsScreen(vm: AppViewModel) {
             }
 
             Spacer(Modifier.height(32.dp))
-
-            // 生成按钮
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    enabled = !vm.processing && vm.activePalette.isNotEmpty(),
-                    onClick = {
-                        vm.settingsDraft = null
-                        vm.settings.granularity = granularity
-                        vm.settings.mode = mode
-                        vm.settings.gridShape = gridShape
-                        vm.settings.dithering = dithering
-                        vm.settings.maxColors = maxColors
-                        vm.settings.similarityThreshold = similarityThreshold
-                        vm.settings.cleanupIslands = cleanupIslands
-                        vm.settings.circleOffsetX = circleOffsetX
-                        vm.settings.circleOffsetY = circleOffsetY
-                        vm.generate()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                ) {
-                    Text("生成图纸", style = MaterialTheme.typography.titleMedium)
-                }
-            }
-
-            if (vm.processing) {
-                Spacer(Modifier.height(16.dp))
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
-                    CircularProgressIndicator()
-                }
-            }
         }
     }
 }
+
 /**
  * 把圆板覆盖位置的 0..1 滑块值转成用户能读懂的描述。
  * @param vertical 竖图（上下取景）用「顶部/底部」，横图（左右取景）用「左侧/右侧」。

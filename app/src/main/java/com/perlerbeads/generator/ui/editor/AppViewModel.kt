@@ -19,7 +19,6 @@ import com.perlerbeads.generator.algorithm.BoardSlice
 import com.perlerbeads.generator.algorithm.IslandCleanup
 import com.perlerbeads.generator.algorithm.boardCount
 import com.perlerbeads.generator.algorithm.boardProgressKey
-import com.perlerbeads.generator.algorithm.calculatePixelGrid
 import com.perlerbeads.generator.algorithm.gridContentKey
 import com.perlerbeads.generator.algorithm.isBoardComplete
 import com.perlerbeads.generator.algorithm.sliceBoards
@@ -43,6 +42,8 @@ import com.perlerbeads.generator.export.ColorStatRow
 import com.perlerbeads.generator.export.Exporter
 import com.perlerbeads.generator.export.PdfExporter
 import com.perlerbeads.generator.model.BeadBrand
+import com.perlerbeads.generator.ui.settings.PatternRequest
+import com.perlerbeads.generator.ui.settings.PatternResult
 import com.perlerbeads.generator.ui.settings.PixelationDraft
 import com.perlerbeads.generator.model.ColorSystem
 import com.perlerbeads.generator.model.CircleGeometry
@@ -339,7 +340,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 生成 ----------
 
-    fun generate() {
+    internal fun generate(preview: PatternResult? = null) {
         if (processing) return
         val bmp = bitmap ?: return
         refreshActivePalette()
@@ -349,49 +350,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val origin = screen
-        val params = with(settings) {
-            PixelationDraft(granularity, mode, gridShape, dithering, maxColors,
-                similarityThreshold, cleanupIslands, circleOffsetX, circleOffsetY)
-        }
-        val n = params.granularity
+        val params = settingsDraft ?: PixelationDraft.from(settings)
+        val request = PatternRequest(bmp, palette, params)
+        if (preview != null && (screen != Screen.Settings || preview.request != request)) return
         processing = true
         viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.Default) {
-                    val t1 = palette.firstOrNull { it.key == "T1" }
-                        ?: palette.firstOrNull { it.hex.uppercase() == "#FFFFFF" }
-                        ?: palette[0]
-                    val aspect = bmp.height.toDouble() / bmp.width.toDouble()
-                    val m = Math.max(1, Math.round(n * aspect).toInt())
-                    val initial = calculatePixelGrid(
-                        bmp, n, m, palette, params.mode, t1, params.dithering,
-                        maxColors = params.maxColors,
-                        cleanupIslands = params.cleanupIslands,
-                        similarityThreshold = params.similarityThreshold
-                    )
-
-                    val initialKeys = HashSet<String>()
-                    for (row in initial) {
-                        for (cell in row) {
-                            if (cell.key != TRANSPARENT_KEY && !cell.isExternal) {
-                                initialKeys.add(cell.colorHex.uppercase())
-                            }
-                        }
-                    }
-                    GridData(n, m, initial, initialKeys, params.gridShape)
-                }
+                val result = preview ?: withContext(Dispatchers.Default) { request.render() }
                 if (bitmap !== bmp || screen != origin || palette != activePalette) return@launch
-                gridData = result
-                // 圆形画板：用设置的覆盖范围滑块初始化圆框；编辑页手势会实时更新它
-                circleFrame = if (params.gridShape == GridShape.CIRCLE) {
-                    circleGeometry(result.n, result.m, params.circleOffsetX, params.circleOffsetY)
-                } else {
-                    null
+                if (origin == Screen.Settings) {
+                    params.save(settings)
+                    settingsDraft = null
                 }
-                clearEditHistory()
-                recomputeStats()
-                selectedPaintColor = gridPalette.firstOrNull()
-                navigate(Screen.Editor)
+                openPattern(result)
             } catch (e: Throwable) {
                 android.util.Log.e("AppViewModel", "generate failed", e)
                 toast = "生成图纸失败: ${e.message ?: "未知错误"}"
@@ -399,6 +370,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 processing = false
             }
         }
+    }
+
+    private fun openPattern(result: PatternResult) {
+        gridData = result.grid
+        circleFrame = result.circle
+        clearEditHistory()
+        stats = result.stats
+        selectedPaintColor = gridPalette.firstOrNull()
+        navigate(Screen.Editor)
     }
 
     fun recomputeStats() {
@@ -597,7 +577,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast = "请先在「设置」中配置 AI 服务地址"
             return
         }
-        if (aiProcessing) return
+        if (aiProcessing || screen != Screen.Editor) return
+        val original = gridData ?: return
+        val version = gridVersion
+        val frame = circleFrame
+        val palette = activePalette
+        val params = PixelationDraft.from(settings)
+        fun stillEditing() = screen == Screen.Editor && gridData === original && gridVersion == version &&
+            bitmap === bmp && circleFrame == frame && activePalette == palette
         aiProcessing = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -632,18 +619,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            result.onSuccess { newBmp ->
+            try {
+                if (!stillEditing()) return@launch
+                val newBmp = result.getOrThrow()
+                val pattern = withContext(Dispatchers.Default) {
+                    PatternRequest(newBmp, palette, params).render()
+                }
+                if (!stillEditing()) return@launch
+                // 确认仍在编辑同一张图且新图纸已生成，再替换旧图和草稿。
                 bitmap = newBmp
-                gridData = null
-                stats = null
                 sourceBitmap = newBmp
                 settingsDraft = null
-                toast = "AI 优化完成，正在重新生成图纸"
-                generate()
-            }.onFailure { e ->
-                toast = "AI 优化失败：${e.message ?: "未知错误"}"
+                openPattern(pattern)
+                toast = "AI 优化完成"
+            } catch (e: Exception) {
+                if (stillEditing()) toast = "AI 优化失败：${e.message ?: "未知错误"}"
+            } finally {
+                aiProcessing = false
             }
-            aiProcessing = false
         }
     }
 

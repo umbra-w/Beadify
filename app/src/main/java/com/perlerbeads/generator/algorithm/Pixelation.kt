@@ -33,7 +33,7 @@ fun findClosestPaletteColor(target: RgbColor, palette: List<PaletteColor>): Pale
  * 对应 pixelation.ts L162（calculatePixelGrid）。
  * 按像素带读取原图，按覆盖面积和透明度计算每格代表色。
  *
- * @param dithering 开启 Floyd-Steinberg 误差扩散抖动（照片类图片过渡更自然）
+ * @param dithering 开启 Floyd-Steinberg 误差扩散抖动，仅用于卡通和真实模式
  * @param maxColors 限制最大使用颜色数（0 为不限制，如 16/24/32/48）
  * @param cleanupIslands 是否自动清理孤立的 1～2 格近色杂点
  */
@@ -49,49 +49,30 @@ fun calculatePixelGrid(
     cleanupIslands: Boolean = false,
     similarityThreshold: Int = 0
 ): Array<Array<MappedPixel>> {
-    val reps = sampleGrid(bitmap.width, bitmap.height, n, m, mode) { top, lines, buffer ->
+    val readBand = { top: Int, lines: Int, buffer: IntArray ->
         bitmap.getPixels(buffer, 0, bitmap.width, 0, top, bitmap.width, lines)
+    }
+    val reps = if (mode == PixelationMode.PIXEL_ART) {
+        samplePixelArt(bitmap.width, bitmap.height, n, m, readBand)
+    } else {
+        sampleGrid(bitmap.width, bitmap.height, n, m, mode, readBand)
     }
 
     // 1. 如果启用了受控色数限制且候选色大于上限，先由 Oklab 中位切割聚类计算优选子色板
     val activePalette = if (maxColors > 0 && palette.size > maxColors) {
-        ColorQuantizer.computeControlledPalette(reps, palette, maxColors)
+        ColorQuantizer.computeControlledPalette(
+            reps, palette, maxColors, optimizePhoto = mode == PixelationMode.AVERAGE
+        )
     } else {
         palette
     }
 
-    // 2. 映射量化（误差扩散抖动或最近邻）：引入单次会话色板索引与代表色复用缓存
-    var grid = if (dithering) {
-        quantizeWithDithering(reps, activePalette, fallback)
-    } else {
-        val paletteArray = activePalette.toTypedArray()
-        val paletteLabs = Array(activePalette.size) { ColorMath.rgbToOklab(activePalette[it].rgb) }
-        val repCache = HashMap<RgbColor, MappedPixel>()
-
-        Array(m) { j ->
-            Array(n) { i ->
-                val rep = reps[j][i]
-                if (rep == null) {
-                    transparentColorData
-                } else {
-                    repCache.getOrPut(rep) {
-                        val targetLab = ColorMath.rgbToOklab(rep)
-                        var minD2 = Double.MAX_VALUE
-                        var bestIdx = 0
-                        for (idx in paletteLabs.indices) {
-                            val d2 = targetLab.distanceSquared(paletteLabs[idx])
-                            if (d2 < minD2) {
-                                minD2 = d2
-                                bestIdx = idx
-                                if (d2 == 0.0) break
-                            }
-                        }
-                        val chosen = paletteArray[bestIdx]
-                        MappedPixel(chosen.key, chosen.hex, false)
-                    }
-                }
-            }
-        }
+    // 每种模式只使用一种映射策略，避免在邻域优化或原生点阵上再叠加抖动。
+    var grid = when {
+        mode == PixelationMode.DETAIL -> quantizeEdgeAware(reps, activePalette)
+        mode == PixelationMode.EASY -> refineNeighborhood(reps, nearestGrid(reps, activePalette), activePalette)
+        mode.classicDithering && dithering -> quantizeWithDithering(reps, activePalette, fallback)
+        else -> nearestGrid(reps, activePalette)
     }
 
     // 3. 如果开启了相似颜色合并，基于 Oklab 色差频次优先归并微小散色
@@ -105,6 +86,40 @@ fun calculatePixelGrid(
     }
 
     return grid
+}
+
+private fun nearestGrid(
+    reps: Array<Array<RgbColor?>>,
+    activePalette: List<PaletteColor>
+): Array<Array<MappedPixel>> {
+    val paletteArray = activePalette.toTypedArray()
+    val paletteLabs = Array(activePalette.size) { ColorMath.rgbToOklab(activePalette[it].rgb) }
+    val repCache = HashMap<RgbColor, MappedPixel>()
+
+    return Array(reps.size) { j ->
+        Array(reps[j].size) { i ->
+            val rep = reps[j][i]
+            if (rep == null) {
+                transparentColorData
+            } else {
+                repCache.getOrPut(rep) {
+                    val targetLab = ColorMath.rgbToOklab(rep)
+                    var minD2 = Double.MAX_VALUE
+                    var bestIdx = 0
+                    for (idx in paletteLabs.indices) {
+                        val d2 = targetLab.distanceSquared(paletteLabs[idx])
+                        if (d2 < minD2) {
+                            minD2 = d2
+                            bestIdx = idx
+                            if (d2 == 0.0) break
+                        }
+                    }
+                    val chosen = paletteArray[bestIdx]
+                    MappedPixel(chosen.key, chosen.hex, false)
+                }
+            }
+        }
+    }
 }
 
 /**

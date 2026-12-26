@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Paint
+import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.perlerbeads.generator.algorithm.TextColorMode
@@ -13,9 +14,15 @@ import com.perlerbeads.generator.data.SavedProject
 import com.perlerbeads.generator.ui.components.GridRenderer
 import com.perlerbeads.generator.model.*
 import com.perlerbeads.generator.ui.editor.AppViewModel
+import com.perlerbeads.generator.ui.settings.PatternRequest
+import com.perlerbeads.generator.ui.settings.PixelationDraft
+import com.perlerbeads.generator.navigation.Screen
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
 
 @RunWith(AndroidJUnit4::class)
 class PatternWorkflowTest {
@@ -209,6 +216,219 @@ class PatternWorkflowTest {
             assertEquals(BeadBrand.HAMA, currentBrand)
         } finally {
             image.recycle()
+        }
+    }
+
+    @Test
+    fun previewTransfersTheSameCellsCircleStatsAndSettingsAcrossModes() = withEditor {
+        val image = Bitmap.createBitmap(72, 48, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until 48) for (x in 0 until 72) {
+                if (x in 30..36) continue
+                image.setPixel(x, y, android.graphics.Color.rgb(x * 3, y * 5, (x + y) * 2))
+            }
+            for (mode in PixelationMode.entries) {
+                onCropDone(image)
+                val previous = settings.mode
+                val draft = PixelationDraft(
+                    30, mode, GridShape.SQUARE, true, 16, 0, false, 0f, 0.5f
+                )
+                val square = PatternRequest(image, activePalette, draft).render()
+                val circle = draft.copy(gridShape = GridShape.CIRCLE, circleOffsetX = 1f)
+                settingsDraft = circle
+                val result = PatternRequest(image, activePalette, circle).render(square)
+                assertSame(square.grid.cells, result.grid.cells)
+                assertEquals(previous, settings.mode)
+                assertEquals(30, result.grid.n)
+                assertEquals(20, result.grid.m)
+                assertEquals(20f, result.circle!!.centerX)
+                assertTrue(result.stats.counts.size in 1..16)
+                val preview = result.thumbnail()
+                var beads = 0
+                for (y in 0 until preview.height) for (x in 0 until preview.width) {
+                    val cell = result.grid.cells[y][x]
+                    val included = result.circle!!.contains(y, x) && !cell.isExternal
+                    val argb = if (included) GridRenderer.parseHex(cell.colorHex) else 0
+                    assertEquals(argb, preview.getPixel(x, y))
+                    if (included) beads++
+                }
+                preview.recycle()
+                generateAndWait { generate(result) }
+                assertSame(result.grid, gridData)
+                assertEquals(result.circle, circleFrame)
+                assertEquals(beads, totalBeadCount)
+                assertEquals(result.stats, stats)
+                assertEquals(mode, settings.mode)
+                assertEquals(mode.classicDithering, settings.dithering)
+                assertEquals(Screen.Editor, screen)
+                assertNull(settingsDraft)
+                goBack()
+            }
+        } finally {
+            image.recycle()
+        }
+    }
+
+    @Test
+    fun largePhotoPreviewUsesTheSelectedBudgetAndRetainsSmallCircleOffsets() = withEditor {
+        val image = Bitmap.createBitmap(1500, 1440, Bitmap.Config.ARGB_8888)
+        try {
+            val line = IntArray(image.width)
+            for (y in 0 until image.height) {
+                for (x in line.indices) {
+                    line[x] = android.graphics.Color.rgb(x % 256, y % 256, (x * 7 + y * 5) % 256)
+                }
+                image.setPixels(line, 0, line.size, 0, y, line.size, 1)
+            }
+            val draft = PixelationDraft(50, PixelationMode.AVERAGE, GridShape.CIRCLE,
+                false, 16, 0, false, 1f, 0.5f)
+            val start = android.os.SystemClock.elapsedRealtime()
+            val result = PatternRequest(image, activePalette, draft).render()
+            val thumb = result.thumbnail()
+            val elapsed = android.os.SystemClock.elapsedRealtime() - start
+            android.util.Log.i("BeadifyPreview", "1500x1440 -> 50x48, 16 colors, ${elapsed}ms")
+            assertEquals(48, thumb.height)
+            assertEquals(26f, result.circle!!.centerX)
+            assertTrue(result.stats.counts.size in 1..16)
+            assertTrue("预览耗时 $elapsed ms", elapsed < 2000)
+            thumb.recycle()
+        } finally {
+            image.recycle()
+        }
+    }
+
+    @Test
+    fun obsoletePreviewIsRejectedAfterWidthPaletteOrSourceChanges() = withEditor {
+        val image = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+        val other = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+        try {
+            image.eraseColor(0xff112233.toInt())
+            onCropDone(image)
+            val draft = PixelationDraft.from(settings)
+            val result = PatternRequest(image, activePalette, draft).render()
+            fun reject() {
+                runner.runOnMainSync { generate(result) }
+                assertNull(gridData)
+                assertEquals(Screen.Settings, screen)
+            }
+            settingsDraft = draft.copy(granularity = 28)
+            reject()
+            assertEquals(draft.granularity, settings.granularity)
+            settingsDraft = draft
+            setBeadBrand(BeadBrand.HAMA)
+            reject()
+            setBeadBrand(BeadBrand.MARD)
+            onCropDone(other)
+            reject()
+        } finally {
+            image.recycle()
+            other.recycle()
+        }
+    }
+
+    // 读到完整请求后再切换图纸，避免靠固定延迟猜测请求时序。
+    private fun AppViewModel.replyToAi(image: Bitmap, beforeReply: () -> Unit = {}) {
+        val png = ByteArrayOutputStream()
+        check(image.compress(Bitmap.CompressFormat.PNG, 100, png))
+        val data = Base64.encodeToString(png.toByteArray(), Base64.NO_WRAP)
+        val body = """{"success":true,"imageUrl":"data:image/png;base64,$data"}""".toByteArray()
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            settings.aiServiceUrl = "http://127.0.0.1:${server.localPort}/api/ai-optimize"
+            runner.runOnMainSync { aiOptimize() }
+            server.accept().use { socket ->
+                socket.soTimeout = 5000
+                val input = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                assertTrue(input.readLine().startsWith("POST /api/ai-optimize "))
+                var length = 0
+                while (true) {
+                    val header = input.readLine() ?: error("请求头不完整")
+                    if (header.isEmpty()) break
+                    if (header.startsWith("Content-Length:", true)) length = header.substringAfter(':').trim().toInt()
+                }
+                check(length > 0)
+                repeat(length) { check(input.read() >= 0) }
+                beforeReply()
+                val headers = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                socket.getOutputStream().apply {
+                    write(headers.toByteArray())
+                    write(body)
+                    flush()
+                }
+            }
+        }
+        val deadline = android.os.SystemClock.elapsedRealtime() + 5000
+        while (aiProcessing && android.os.SystemClock.elapsedRealtime() < deadline) Thread.sleep(10)
+        assertFalse("AI 请求未按时结束", aiProcessing)
+    }
+
+    @Test
+    fun lateAiReplyCannotReplaceAnotherImagesDraftOrGrid() {
+        for (generated in listOf(false, true)) withEditor {
+            val first = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+            val second = Bitmap.createBitmap(48, 24, Bitmap.Config.ARGB_8888)
+            try {
+                first.eraseColor(0xff224488.toInt())
+                second.eraseColor(0xffee9944.toInt())
+                onCropDone(first)
+                generateAndWait { generate() }
+                val draft = PixelationDraft.from(settings).copy(granularity = 28)
+                var expected: GridData? = null
+                replyToAi(first) {
+                    runner.runOnMainSync {
+                        goBack()
+                        onCropDone(second)
+                        settingsDraft = draft
+                    }
+                    val preview = PatternRequest(second, activePalette, draft).render()
+                    if (generated) {
+                        generateAndWait { generate(preview) }
+                        expected = preview.grid
+                    }
+                }
+                assertSame(second, bitmap)
+                assertSame(expected, gridData)
+                assertEquals(if (generated) Screen.Editor else Screen.Settings, screen)
+                assertEquals(if (generated) null else draft, settingsDraft)
+            } finally {
+                first.recycle()
+                second.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun currentAiReplyReplacesSourceOnlyAfterRendering() = withEditor {
+        val first = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+        val tall = Bitmap.createBitmap(1, 2400, Bitmap.Config.ARGB_8888)
+        val reply = Bitmap.createBitmap(48, 24, Bitmap.Config.ARGB_8888)
+        try {
+            first.eraseColor(0xff224488.toInt())
+            reply.eraseColor(0xffee9944.toInt())
+            settings.granularity = 200
+            onCropDone(first)
+            generateAndWait { generate() }
+            floodErase(0, 0)
+            val original = gridData
+            val edited = original!!.cells
+            replyToAi(tall)
+            assertTrue(toast, toast?.contains("失败") == true)
+            assertSame(first, bitmap)
+            assertSame(original, gridData)
+            assertSame(edited, gridData!!.cells)
+            assertTrue(canUndo)
+            assertEquals(Screen.Editor, screen)
+            replyToAi(reply)
+            assertNotSame(original, gridData)
+            assertEquals(reply.getPixel(0, 0), bitmap!!.getPixel(0, 0))
+            assertEquals(100, gridData!!.m)
+            assertFalse(canUndo)
+            assertEquals(Screen.Editor, screen)
+        } finally {
+            bitmap?.takeIf { it !== first }?.recycle()
+            first.recycle()
+            tall.recycle()
+            reply.recycle()
         }
     }
 

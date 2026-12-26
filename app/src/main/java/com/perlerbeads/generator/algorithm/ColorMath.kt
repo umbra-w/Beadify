@@ -30,38 +30,45 @@ object ColorMath {
 
     private val oklabCache = ConcurrentHashMap<Int, Oklab>()
 
-    /** sRGB 单通道去伽马线性化。 */
-    fun srgbToLinear(c: Int): Double {
-        val normalized = c.coerceIn(0, 255) / 255.0
-        return if (normalized <= 0.04045) {
+    private val linear = DoubleArray(256) { c ->
+        val normalized = c / 255.0
+        if (normalized <= 0.04045) {
             normalized / 12.92
         } else {
             ((normalized + 0.055) / 1.055).pow(2.4)
         }
     }
 
-    /** sRGB 转 Oklab。内置哈希缓存。 */
+    /** sRGB 单通道去伽马线性化。 */
+    fun srgbToLinear(c: Int): Double = linear[c.coerceIn(0, 255)]
+
+    /** 只缓存网格代表色及实体色板，不保留整张照片的逐像素结果。 */
     fun rgbToOklab(r: Int, g: Int, b: Int): Oklab {
         val key = (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or b.coerceIn(0, 255)
-        return oklabCache.computeIfAbsent(key) {
-            val lr = srgbToLinear(r)
-            val lg = srgbToLinear(g)
-            val lb = srgbToLinear(b)
+        // 连续预览不同格宽会产生大量不同的采样色，避免跨图片无限保留。
+        oklabCache[key]?.let { return it }
+        if (oklabCache.size >= 65536) oklabCache.clear()
+        return oklabCache.computeIfAbsent(key) { sampleOklab(r, g, b) }
+    }
 
-            val lCone = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
-            val mCone = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
-            val sCone = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
+    internal fun sampleOklab(r: Int, g: Int, b: Int): Oklab {
+        val lr = srgbToLinear(r)
+        val lg = srgbToLinear(g)
+        val lb = srgbToLinear(b)
 
-            val lRoot = cbrt(lCone)
-            val mRoot = cbrt(mCone)
-            val sRoot = cbrt(sCone)
+        val lCone = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
+        val mCone = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
+        val sCone = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
 
-            Oklab(
-                l = 0.2104542553 * lRoot + 0.7936177850 * mRoot - 0.0040720468 * sRoot,
-                a = 1.9779984951 * lRoot - 2.4285922050 * mRoot + 0.4505937099 * sRoot,
-                b = 0.0259040371 * lRoot + 0.7827717662 * mRoot - 0.8086757660 * sRoot
-            )
-        }
+        val lRoot = cbrt(lCone)
+        val mRoot = cbrt(mCone)
+        val sRoot = cbrt(sCone)
+
+        return Oklab(
+            l = 0.2104542553 * lRoot + 0.7936177850 * mRoot - 0.0040720468 * sRoot,
+            a = 1.9779984951 * lRoot - 2.4285922050 * mRoot + 0.4505937099 * sRoot,
+            b = 0.0259040371 * lRoot + 0.7827717662 * mRoot - 0.8086757660 * sRoot
+        )
     }
 
     fun rgbToOklab(rgb: RgbColor): Oklab = rgbToOklab(rgb.r, rgb.g, rgb.b)

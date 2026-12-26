@@ -21,9 +21,9 @@ class SettingsStore(context: Context) {
         set(v) { prefs.edit().putInt(KEY_GRANULARITY, v).apply() }
 
     var mode: PixelationMode
-        get() = when (prefs.getString(KEY_MODE, "DOMINANT")) {
-            "AVERAGE" -> PixelationMode.AVERAGE
-            else -> PixelationMode.DOMINANT
+        get() {
+            val name = prefs.getString(KEY_MODE, null)
+            return PixelationMode.entries.firstOrNull { it.name == name } ?: PixelationMode.DOMINANT
         }
         set(v) { prefs.edit().putString(KEY_MODE, v.name).apply() }
 

@@ -82,6 +82,9 @@ fun CropScreen(vm: AppViewModel) {
             title = { Text("裁剪图片") },
             navigationIcon = {
                 TextButton(onClick = { vm.goBack() }) { Text("取消") }
+            },
+            actions = {
+                TextButton(onClick = { vm.onCropDone(bmp) }) { Text("使用整图") }
             }
         )
 

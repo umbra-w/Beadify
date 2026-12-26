@@ -90,7 +90,8 @@ object ColorQuantizer {
     fun computeControlledPalette(
         reps: Array<out Array<out RgbColor?>>,
         fullPalette: List<PaletteColor>,
-        maxColors: Int
+        maxColors: Int,
+        optimizePhoto: Boolean = false
     ): List<PaletteColor> {
         if (fullPalette.isEmpty() || maxColors <= 0 || maxColors >= fullPalette.size) {
             return fullPalette
@@ -164,7 +165,69 @@ object ColorQuantizer {
             selected.add(closest)
         }
 
-        return refinePalette(points, selected.toList(), fullPalette, targetK)
+        val refined = refinePalette(points, selected.toList(), fullPalette, targetK)
+        return if (optimizePhoto) improvePhotoPalette(points, refined, fullPalette) else refined
+    }
+
+    /**
+     * 真实模式尝试用一个未选色替换一个已选色。加入候选的收益由所有格子共享，
+     * 移除某色的损失只由最接近该色的格子承担，改用候选和原次近色中的较优者。
+     * 每轮只接受全图加权平方误差确实下降的最佳交换。
+     */
+    private fun improvePhotoPalette(
+        points: List<ColorPoint>,
+        initial: List<PaletteColor>,
+        palette: List<PaletteColor>
+    ): List<PaletteColor> {
+        val selected = initial.toMutableList()
+        val nearest = IntArray(points.size)
+        val best = DoubleArray(points.size)
+        val second = DoubleArray(points.size)
+        val loss = DoubleArray(selected.size)
+        // 大画板减少轮数，限制交互预览时的全色板扫描次数。
+        val rounds = (8_000_000 / palette.size / points.size).coerceIn(1, 4)
+        repeat(rounds) {
+            val labs = selected.map { ColorMath.rgbToOklab(it.rgb) }
+            for (i in points.indices) {
+                best[i] = Double.POSITIVE_INFINITY
+                second[i] = Double.POSITIVE_INFINITY
+                for (j in labs.indices) {
+                    val d = points[i].lab.distanceSquared(labs[j])
+                    if (d < best[i]) {
+                        second[i] = best[i]
+                        best[i] = d
+                        nearest[i] = j
+                    } else if (d < second[i]) second[i] = d
+                }
+            }
+            var gain = 1e-10
+            var slot = -1
+            var replacement: PaletteColor? = null
+            for (candidate in palette) {
+                if (candidate in selected) continue
+                val lab = ColorMath.rgbToOklab(candidate.rgb)
+                var saving = 0.0
+                loss.fill(0.0)
+                for (i in points.indices) {
+                    val point = points[i]
+                    val dist = point.lab.distanceSquared(lab)
+                    if (dist < best[i]) {
+                        saving += (best[i] - dist) * point.count
+                    } else {
+                        loss[nearest[i]] += (minOf(second[i], dist) - best[i]) * point.count
+                    }
+                }
+                if (saving <= gain) continue
+                val j = loss.indices.minBy { loss[it] }
+                if (saving - loss[j] > gain) {
+                    gain = saving - loss[j]
+                    slot = j
+                    replacement = candidate
+                }
+            }
+            selected[slot] = replacement ?: return selected
+        }
+        return selected
     }
 
     /**

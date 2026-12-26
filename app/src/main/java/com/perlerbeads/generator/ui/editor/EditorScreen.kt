@@ -128,8 +128,8 @@ fun EditorScreen(vm: AppViewModel) {
     var showSaveDialog by remember { mutableStateOf(false) }
     var showPaletteSwitch by remember { mutableStateOf(false) }
     var selectedMissingItem by remember { mutableStateOf<com.perlerbeads.generator.algorithm.MissingColorItem?>(null) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var zoom by remember(grid) { mutableFloatStateOf(1f) }
+    var offset by remember(grid) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     // hex → Compose Color 缓存（普通 HashMap，绘制期写入安全）
     val colorCache = remember(grid) { HashMap<String, Color>() }

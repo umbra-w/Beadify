@@ -81,3 +81,31 @@ Gradle 输出 `BUILD SUCCESSFUL`，175 项单元测试通过，无跳过。Andro
 | 保边抖动 | 4.07 | 2.44 | 625 格 |
 | 邻域优化 | 4.09 | 2.62 | 415 格 |
 | 高频限色 | 4.75 | 2.90 | 567 格 |
+
+## 五种生成模式和实时预览
+
+2026-12-26 · DONE · 基线 `77b14ef`。独立复评无未决 P0/P1。以下实现路径相对 `app/src/main/java/com/perlerbeads/generator/`。
+
+- `algorithm/GridSampling.kt:21–22,223–247` 让卡通模式保留连贯的浅色和彩色细线及格心高光。真实模式按面积和透明度计算 Oklab 均值。`algorithm/ColorQuantizer.kt:177` 在真实模式限色时比较替换单个色号的收益，最多交换四次。
+- `algorithm/Pixelation.kt:55–74` 接入三种新模式。`algorithm/PatternMapping.kt:11,81` 分别用于精细还原的保边抖动和易拼模式的邻域优化。`algorithm/PixelSnapper.kt:13,38` 从重复边缘估计格宽，修正取色位置。可从 `ui/crop/CropScreen.kt:87` 使用整图，到 `ui/settings/SettingsScreen.kt:191` 手动采用建议。边缘不足时不推荐格宽。
+- [实时预览](screenshots/pattern-preview.png)在 `ui/settings/SettingsScreen.kt:68` 核对请求，`ui/settings/PatternPreview.kt:60,103` 共用网格和圆框计算预览与用量。极长图超出按堆大小估算的内存预算时提示缩小格数或裁剪。`ui/editor/AppViewModel.kt:343,586` 拒收过期预览和 AI 响应，`ui/editor/EditorScreen.kt:131–132` 随新网格重置视图。
+
+### 卡通和真实怎么选
+
+[六张样图对照](benchmarks/mode-compare.png)和[24 组结果](benchmarks/mode-compare.csv)使用同一 MARD 色板，宽 28 或 50 格、限 16 色，关闭抖动、合并和清理。桌面 JVM 对比本轮改动前后的 Kotlin 生成器。参考色独立按每格像素覆盖面积求 Oklab 均值，表中误差为到参考色的均方根乘 100。保留细线会增大该指标。
+
+| 50 格照片 | 真实旧版色差 | 真实新版色差 | 孤点变化 |
+|---|---:|---:|---:|
+| 宇航员 | 4.82 | 4.43 | 307 → 288 格 |
+| 猫咪 | 3.31 | 3.28 | 140 → 142 格 |
+| 咖啡 | 3.66 | 3.63 | 135 → 157 格 |
+
+`benchmarks/mode-compare.csv:4,8–9,12,15–25` 中，深底细线图的卡通输出从单色背景变成五色，卡通人物仍使用 5 色且无孤点。同样的人物用真实模式消耗 16 色，有 134 个八邻域孤点。照片两种宽度的真实模式色差均下降，但部分图的孤点增多。
+
+### 本轮验证
+
+✅ 重跑上文「参数和工作流修复」的 Gradle、ADB 和签名校验命令。Debug 与 Release 均为 `BUILD SUCCESSFUL`，191 个单测通过，失败和跳过均为 0。Android 35 模拟器输出 `OK (33 tests)`，发布包输出 `Verifies`，v2 签名有效。
+
+`app/src/test/java/com/perlerbeads/generator/algorithm/PatternQualityTest.kt:40,93,107,117,156` 覆盖感知混色、边界白线、彩色线、交点、高光及换色误差。`PixelSnapperTest.kt:37,57` 回归插值与大面积留白。共享编辑、色板、项目、导出及旧采样流程均随全套测试复验。
+
+`app/src/androidTest/java/com/perlerbeads/generator/PatternWorkflowTest.kt:223,273,301,366,401` 覆盖五种模式、圆形统计和过期结果。AI 响应由模拟器本地回环服务提供。1500×1440 合成图生成 50×48、16 色预览末次耗时 982 ms。模拟器手动核对像素画 29×23、385 粒及快速切换后的真实模式 98×65、6370 粒，预览与编辑页一致。未测试真机。
