@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import com.perlerbeads.generator.model.MappedPixel
 import com.perlerbeads.generator.model.PaletteColor
 import com.perlerbeads.generator.model.PixelationMode
+import com.perlerbeads.generator.model.PatternEffect
 import com.perlerbeads.generator.model.RgbColor
 import com.perlerbeads.generator.model.transparentColorData
 
@@ -33,7 +34,7 @@ fun findClosestPaletteColor(target: RgbColor, palette: List<PaletteColor>): Pale
  * 对应 pixelation.ts L162（calculatePixelGrid）。
  * 按像素带读取原图，按覆盖面积和透明度计算每格代表色。
  *
- * @param dithering 开启 Floyd-Steinberg 误差扩散抖动，仅用于卡通和真实模式
+ * @param dithering 精细档使用传统抖动，关闭时只在平缓区域做保边抖动
  * @param maxColors 限制最大使用颜色数（0 为不限制，如 16/24/32/48）
  * @param cleanupIslands 是否自动清理孤立的 1～2 格近色杂点
  */
@@ -47,7 +48,10 @@ fun calculatePixelGrid(
     dithering: Boolean = false,
     maxColors: Int = 0,
     cleanupIslands: Boolean = false,
-    similarityThreshold: Int = 0
+    similarityThreshold: Int = 0,
+    effect: PatternEffect = if (dithering) PatternEffect.DETAIL else PatternEffect.BALANCED,
+    diffusionStrength: Int = if (dithering) 100 else 40,
+    protectOutlines: Boolean = true
 ): Array<Array<MappedPixel>> {
     val readBand = { top: Int, lines: Int, buffer: IntArray ->
         bitmap.getPixels(buffer, 0, bitmap.width, 0, top, bitmap.width, lines)
@@ -55,7 +59,7 @@ fun calculatePixelGrid(
     val reps = if (mode == PixelationMode.PIXEL_ART) {
         samplePixelArt(bitmap.width, bitmap.height, n, m, readBand)
     } else {
-        sampleGrid(bitmap.width, bitmap.height, n, m, mode, readBand)
+        sampleGrid(bitmap.width, bitmap.height, n, m, mode, mode == PixelationMode.AVERAGE || protectOutlines, readBand)
     }
 
     // 1. 如果启用了受控色数限制且候选色大于上限，先由 Oklab 中位切割聚类计算优选子色板
@@ -67,12 +71,16 @@ fun calculatePixelGrid(
         palette
     }
 
-    // 每种模式只使用一种映射策略，避免在邻域优化或原生点阵上再叠加抖动。
-    var grid = when {
-        mode == PixelationMode.DETAIL -> quantizeEdgeAware(reps, activePalette)
-        mode == PixelationMode.EASY -> refineNeighborhood(reps, nearestGrid(reps, activePalette), activePalette)
-        mode.classicDithering && dithering -> quantizeWithDithering(reps, activePalette, fallback)
-        else -> nearestGrid(reps, activePalette)
+    // 点阵只校正格心和匹配实体豆色。即使从旧偏好或 AI 进入也不重排格子。
+    if (mode == PixelationMode.PIXEL_ART) return nearestGrid(reps, activePalette)
+
+    val strength = diffusionStrength.coerceIn(10, 100) / 100.0
+    var grid = when (effect) {
+        PatternEffect.BALANCED -> nearestGrid(reps, activePalette)
+        PatternEffect.EASY -> refineNeighborhood(reps, nearestGrid(reps, activePalette), activePalette)
+        PatternEffect.DETAIL -> if (dithering) {
+            quantizeWithDithering(reps, activePalette, fallback, strength.toFloat())
+        } else quantizeEdgeAware(reps, activePalette, strength, preserveSolidFills = mode == PixelationMode.DOMINANT)
     }
 
     // 3. 如果开启了相似颜色合并，基于 Oklab 色差频次优先归并微小散色
@@ -81,8 +89,11 @@ fun calculatePixelGrid(
     }
 
     // 4. 如果开启了噪点清理，只平滑近色小块，保留高反差的眼睛、笔画和高光
-    if (cleanupIslands) {
-        grid = IslandCleanup.cleanupSpeckles(grid, maxIslandSize = 2, maxColorDistance = 15.0)
+    grid = when {
+        effect == PatternEffect.DETAIL -> grid
+        cleanupIslands -> IslandCleanup.cleanupSpeckles(grid, maxIslandSize = 2, maxColorDistance = 15.0)
+        effect == PatternEffect.EASY -> IslandCleanup.cleanupSpeckles(grid, maxIslandSize = 1, maxColorDistance = 8.0)
+        else -> grid
     }
 
     return grid
@@ -131,7 +142,8 @@ private fun nearestGrid(
 fun quantizeWithDithering(
     reps: Array<Array<RgbColor?>>,
     palette: List<PaletteColor>,
-    fallback: PaletteColor
+    fallback: PaletteColor,
+    strength: Float = 1f
 ): Array<Array<MappedPixel>> {
     val m = reps.size
     val n = if (m > 0) reps[0].size else 0
@@ -142,9 +154,9 @@ fun quantizeWithDithering(
 
     fun push(j: Int, i: Int, er: Float, eg: Float, eb: Float, weight: Float) {
         if (j < 0 || j >= m || i < 0 || i >= n) return
-        errR[j][i] += er * weight
-        errG[j][i] += eg * weight
-        errB[j][i] += eb * weight
+        errR[j][i] += er * weight * strength
+        errG[j][i] += eg * weight * strength
+        errB[j][i] += eb * weight * strength
     }
 
     for (j in 0 until m) {

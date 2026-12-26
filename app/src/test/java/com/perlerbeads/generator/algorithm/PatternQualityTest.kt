@@ -24,19 +24,6 @@ class PatternQualityTest {
     }
 
     @Test
-    fun fractionalBoundariesAndAlphaWeightTheRgbAverage() {
-        val grid = sample(3, 3, 2, 2, PixelationMode.DETAIL) { x, y ->
-            if (x == 1 && y == 1) -1 else 0xff000000.toInt()
-        }
-        // 中心像素占各格面积的 1/9。
-        grid.forEach { row -> row.forEach { assertEquals(RgbColor(28, 28, 28), it) } }
-        val mix = sample(2, 1, 1, 1, PixelationMode.DETAIL) { x, _ ->
-            if (x == 0) 0xffff0000.toInt() else 0x800000ff.toInt()
-        }
-        assertEquals(RgbColor(170, 0, 85), mix[0][0])
-    }
-
-    @Test
     fun photoAverageWeightsPerceptualColorsByAreaAndOpacity() {
         val grid = sample(3, 3, 2, 2, PixelationMode.AVERAGE) { x, y ->
             if (x == 1 && y == 1) -1 else 0xff000000.toInt()

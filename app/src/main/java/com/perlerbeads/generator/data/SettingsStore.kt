@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.perlerbeads.generator.model.ColorSystem
 import com.perlerbeads.generator.model.GridShape
 import com.perlerbeads.generator.model.PixelationMode
+import com.perlerbeads.generator.model.PatternEffect
 import org.json.JSONObject
 
 /** 用户设置与色板勾选的本地存储。 */
@@ -21,11 +22,33 @@ class SettingsStore(context: Context) {
         set(v) { prefs.edit().putInt(KEY_GRANULARITY, v).apply() }
 
     var mode: PixelationMode
-        get() {
-            val name = prefs.getString(KEY_MODE, null)
-            return PixelationMode.entries.firstOrNull { it.name == name } ?: PixelationMode.DOMINANT
-        }
+        get() = PixelationMode.fromStored(prefs.getString(KEY_MODE, null))
         set(v) { prefs.edit().putString(KEY_MODE, v.name).apply() }
+
+    var effect: PatternEffect
+        get() = PatternEffect.fromStored(prefs.getString(KEY_MODE, null), prefs.getString(KEY_EFFECT, null), dithering)
+        set(v) { prefs.edit().putString(KEY_EFFECT, v.name).apply() }
+
+    var diffusionStrength: Int
+        get() = prefs.getInt("diffusion_strength", if (dithering) 100 else 40).coerceIn(10, 100)
+        set(v) { prefs.edit().putInt("diffusion_strength", v.coerceIn(10, 100)).apply() }
+
+    var protectOutlines: Boolean
+        get() = prefs.getBoolean("protect_outlines", true)
+        set(v) { prefs.edit().putBoolean("protect_outlines", v).apply() }
+
+    var pixelMaxColors: Int
+        get() = prefs.getInt("pixel_max_colors", 0)
+        set(v) { prefs.edit().putInt("pixel_max_colors", v).apply() }
+
+    init {
+        // 旧版只有一个限色值。仅当最后一次使用像素画，才沿用其手动上限。
+        if (!prefs.contains("pixel_max_colors")) {
+            pixelMaxColors = if (prefs.getString(KEY_MODE, null) == "PIXEL_ART") {
+                prefs.getInt(KEY_MAX_COLORS, 0).coerceAtLeast(0)
+            } else 0
+        }
+    }
 
     var gridShape: GridShape
         get() = when (prefs.getString(KEY_SHAPE, "SQUARE")) {
@@ -34,7 +57,7 @@ class SettingsStore(context: Context) {
         }
         set(v) { prefs.edit().putString(KEY_SHAPE, v.name).apply() }
 
-    /** Floyd-Steinberg 抖动过渡（照片类图片在有限色板下过渡更自然）。 */
+    /** 保留原版的传统抖动偏好。仅在更精细档启用，false 时使用保边抖动。 */
     var dithering: Boolean
         get() = prefs.getBoolean(KEY_DITHERING, false)
         set(v) { prefs.edit().putBoolean(KEY_DITHERING, v).apply() }
@@ -139,9 +162,9 @@ class SettingsStore(context: Context) {
             com.perlerbeads.generator.algorithm.decodeCellIndices(it)
         } ?: emptySet()
 
-    /** 受控色数上限（0=不限制，16/24/32/48 等）。 */
+    /** 普通图纸色数上限（-1=自动，0=不限制）。 */
     var maxColors: Int
-        get() = prefs.getInt(KEY_MAX_COLORS, 0)
+        get() = prefs.getInt(KEY_MAX_COLORS, -1)
         set(v) { prefs.edit().putInt(KEY_MAX_COLORS, v).apply() }
 
     /** 孤立噪点自动清理（去除 1 格无意义孤岛飞点）。 */
@@ -149,7 +172,7 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_CLEANUP_ISLANDS, false)
         set(v) { prefs.edit().putBoolean(KEY_CLEANUP_ISLANDS, v).apply() }
 
-    /** 相似颜色合并阈值 (0=不合并, 1..60，推荐 15)。 */
+    /** 相似颜色合并阈值 (0=不合并, 1..60)。 */
     var similarityThreshold: Int
         get() = prefs.getInt(KEY_SIMILARITY_THRESHOLD, 0)
         set(v) { prefs.edit().putInt(KEY_SIMILARITY_THRESHOLD, v.coerceIn(0, 100)).apply() }
@@ -169,6 +192,7 @@ class SettingsStore(context: Context) {
         private const val KEY_BEAD_BRAND = "bead_brand"
         private const val KEY_ONLY_IN_STOCK = "only_in_stock_generation"
         private const val KEY_GRANULARITY = "granularity"
+        private const val KEY_EFFECT = "pattern_effect"
         private const val KEY_MODE = "pixelation_mode"
         private const val KEY_SHAPE = "grid_shape"
         private const val KEY_DITHERING = "dithering"

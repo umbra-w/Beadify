@@ -15,11 +15,11 @@ internal fun sampleGrid(
     cols: Int,
     rows: Int,
     mode: PixelationMode,
+    protectOutlines: Boolean = true,
     readBand: (top: Int, lines: Int, buffer: IntArray) -> Unit
 ): Array<Array<RgbColor?>> {
     val band = IntArray(width * minOf(height, (height + rows - 1) / rows + 1))
     val histogram = if (mode == PixelationMode.DOMINANT) DominantColors() else null
-    val perceptual = mode == PixelationMode.AVERAGE
     var lastPixel = 0
     var lastLab = Oklab(0.0, 0.0, 0.0)
     val strokes = Array(rows) { arrayOfNulls<Stroke>(cols) }
@@ -53,7 +53,7 @@ internal fun sampleGrid(
                     val b = pixel and 255
                     opacity += weight
                     maxAlpha = maxOf(maxAlpha, alpha)
-                    if (perceptual) {
+                    if (histogram == null) {
                         // 真实模式在选色所用的感知空间求质心。连续同色的源像素只转换一次。
                         if (pixel != lastPixel) {
                             lastPixel = pixel
@@ -62,10 +62,6 @@ internal fun sampleGrid(
                         channel1 += lastLab.l * weight
                         channel2 += lastLab.a * weight
                         channel3 += lastLab.b * weight
-                    } else if (histogram == null) {
-                        channel1 += r * weight
-                        channel2 += g * weight
-                        channel3 += b * weight
                     } else {
                         val central = x == (left + width / 2) / cols && y == (top + height / 2) / rows
                         val edges = (if (x == left / cols) 1 else 0) or
@@ -81,18 +77,13 @@ internal fun sampleGrid(
             val color = when {
                 histogram != null -> histogram.finish(candidate, opacity, strokes[row], col, minStroke)
                 !candidate -> null
-                perceptual -> ColorMath.oklabToRgb(Oklab(channel1 / opacity, channel2 / opacity, channel3 / opacity))
-                else -> RgbColor(
-                    (channel1 / opacity).roundToInt(),
-                    (channel2 / opacity).roundToInt(),
-                    (channel3 / opacity).roundToInt()
-                )
+                else -> ColorMath.oklabToRgb(Oklab(channel1 / opacity, channel2 / opacity, channel3 / opacity))
             }
             if (!visible && color != null) strokes[row][col] = Stroke(color, opacity / area, onTransparent = true)
             if (visible) color else null
         }
     }
-    preserveStrokes(samples, strokes, minStroke)
+    if (protectOutlines) preserveStrokes(samples, strokes, minStroke)
     return samples
 }
 

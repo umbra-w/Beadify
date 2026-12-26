@@ -4,8 +4,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -76,7 +74,10 @@ internal fun PreviewPanel(displayed: PreviewImage?, updating: Boolean, message: 
                     if (!updating) {
                         Text("${grid.n} × ${grid.m} 格", style = MaterialTheme.typography.titleMedium)
                         Text("${stats.counts.size} 色 · ${stats.totalCount} 粒", style = MaterialTheme.typography.bodyMedium)
-                        if (height >= 146.dp) {
+                        if (height >= 120.dp) {
+                            Text("预计难度 · ${result.estimate.label}", style = MaterialTheme.typography.labelMedium)
+                        }
+                        if (height >= 175.dp) {
                             ColorStrip(result)
                             TextButton(onClick = { expanded = true }) { Text("放大查看") }
                         }
@@ -92,9 +93,14 @@ internal fun PreviewPanel(displayed: PreviewImage?, updating: Boolean, message: 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     PatternImage(
                         displayed.bitmap,
-                        Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.72f).dp)
-                            .aspectRatio(displayed.bitmap.width.toFloat() / displayed.bitmap.height)
+                        Modifier.fillMaxWidth().height((LocalConfiguration.current.screenHeightDp * 0.57f).dp)
                     )
+                    val estimate = displayed.result.estimate
+                    Text("预计难度 · ${estimate.label}", style = MaterialTheme.typography.titleMedium)
+                    Text("散豆 ${estimate.isolated} 颗 · 异色相邻 ${estimate.boundaries} 处",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("按粒数、色数、散豆和异色相邻数量估算",
+                        style = MaterialTheme.typography.labelSmall)
                     TextButton(onClick = { expanded = false }) { Text("关闭预览") }
                 }
             }

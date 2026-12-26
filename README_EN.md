@@ -4,29 +4,26 @@ A native Android studio for fuse bead crafting and pixel art design, built with 
 
 [English](./README_EN.md) · [简体中文](./README.md) · [Test Specification](./docs/TEST_SPECIFICATION.md) · [Full Test Report](./docs/TEST_REPORT.md) · [Algorithm Benchmark Report](./docs/benchmarks/ALGORITHM_BENCHMARK_REPORT.md)
 
----
+## Getting Started
 
-## About Beadify
+- [Install the latest Android release](https://github.com/umbra-w/Beadify/releases/latest) or build from the repository with JDK 17 and Android SDK 35.
+- [Choose a source and effect](docs/screenshots/settings-v1.4.png). Tap the preview to check bead counts, isolated beads and color changes.
+- [Review the v1.4 tests and sample results](docs/development-plan.md).
 
-Beadify is a native Android application designed for fuse bead makers (Perler, Hama, Artkal, Mard) and pixel art enthusiasts.
-
-Traditional web-based pattern tools often struggle with browser memory limits, a lack of pixel fonts, color mapping inaccuracies, and distorted print sizes. Beadify combines hardware-accelerated Android architecture with the Oklab perceptually uniform color space to deliver a seamless workflow: from image/text input to intelligent color quantization, outline/shadow styling, board slicing, and 1:1 true-scale physical PDF printing.
-
----
+```powershell
+.\gradlew.bat testDebugUnitTest assembleDebug
+```
 
 ## Key Features
 
-### 1. Image Pixelation and Quantization Engine
-- **Dual Conversion Modes**:
-  - **Cartoon Mode (Dominant Color)**: Local histogram analysis extracts dominant colors for crisp outlines, ideal for anime and illustrations.
-  - **Realistic Mode (Average Color)**: Weighted spatial sampling ensures smooth, continuous gradients.
+### Image Pixelation and Quantization Engine
+- **Illustration** preserves contours and flat fills. **Photo** blends tones for portraits and landscapes.
+- Choose **Easier**, **Balanced** or **More detail**. The last option uses adjustable dithering, which can add isolated beads.
+- **Pixel art** can suggest the original width of a regular grid. It skips dithering, merging and cleanup, with a separate color limit.
+- Advanced settings include outline protection, cleanup, color merging, palette and stock. See [SettingsScreen.kt:149–367](app/src/main/java/com/perlerbeads/generator/ui/settings/SettingsScreen.kt#L149).
 - **Smart Cropping with Ratio Presets**: Freeform crop alongside 1:1 (square), 1:2 (vertical), and 2:1 (horizontal) presets with aspect-ratio locking for common board layouts (e.g. 28×28 standard pegboards).
-- **Automated Despeckling**: 8-neighborhood connected component analysis detects and removes 1–2 bead isolated stray artifacts, drastically improving physical assembly practicality.
-- **Color Tuning and Optimization**:
-  - Floyd-Steinberg error-diffusion dithering for smooth color transitions.
-  - Color similarity merging threshold to consolidate adjacent color tones and minimize stray bead variety.
 
-### 2. Text Beads Workshop
+### Text Beads Workshop
 - **Custom Typography and Heights**: Type any alphanumeric or CJK text, selecting from 24, 32, 50, or 72 grid row heights.
 - **Built-in Open-Source Pixel Fonts**: Ships with 3 classic pixel fonts under the SIL OFL 1.1 license, alongside the system default font:
   - **Ark Pixel 12px** (TakWolf): Classic Chinese retro dot-matrix style.
@@ -42,7 +39,7 @@ Traditional web-based pattern tools often struggle with browser memory limits, a
   - Layer composition: Text > Outline > Shadow > Background.
 - **Background Options**: Toggle between solid white fill and transparent background (text only).
 
-### 3. Canvas Editing and Multi-Board Slicing
+### Canvas Editing and Multi-Board Slicing
 - **Editor Toolbox**:
   - Hand-drawing pencil and eraser.
   - One-tap isolated speckle cleanup.
@@ -53,14 +50,11 @@ Traditional web-based pattern tools often struggle with browser memory limits, a
   - Checkmark tracking per bead cell to prevent misalignment during hands-on assembly.
 - **Local Project Drafts**: Multi-slot project saving, thumbnail preview list, editing restoration, and deletion.
 
-### 4. Palette System and Inventory Tracking
-- **Standardized Color Database**: Built-in 290+ color dataset covering major international and domestic brands:
-  - Artkal S (Soft beads, 235 colors), Artkal C (Hard beads, 174 colors).
-  - Perler (Classic American standard).
-  - MARD, COCO, ManMan, PanPan, MiXiaoWo, and more.
+### Palette System and Inventory Tracking
+- Six catalogs include MARD, Artkal S/C/A, Perler and Hama. See [Model.kt:28–33](app/src/main/java/com/perlerbeads/generator/model/Model.kt#L28).
 - **Personal Bead Inventory**: Mark owned stock to trigger missing bead alerts with red highlight badges on the canvas and color breakdown tables.
 
-### 5. 1:1 Scale Output and Multi-Format Export
+### 1:1 Scale Output and Multi-Format Export
 - **Vector High-Res PDF Printing**:
   - 300 DPI vector rendering ensures crystal-clear bead codes and grid lines.
   - Exact 1:1 true-scale printing for **2.6mm (mini)** and **5.0mm (standard)** physical bead pitches, designed for direct placement beneath transparent pegboards.
@@ -77,19 +71,9 @@ Traditional web-based pattern tools often struggle with browser memory limits, a
 
 The project adheres to Clean Architecture and MVI/MVVM unidirectional state flow:
 
-```
-perler-beads-android/
+```text
+Beadify/
 ├── app/
-│   ├── src/main/
-│   │   ├── assets/fonts/       # Bundled open-source pixel fonts (Ark Pixel, Fusion Pixel, Press Start 2P)
-│   │   ├── java/com/perlerbeads/generator/
-│   │   │   ├── algorithm/     # Core algorithms (Oklab, quantization, morphology, dithering, despeckle)
-│   │   │   ├── data/          # Data layer (palette dataset, inventory storage, project persistence)
-│   │   │   ├── export/        # Export engine (300 DPI vector PDF, CSV and PNG rendering)
-│   │   │   ├── model/         # Domain models and immutable state
-│   │   │   ├── navigation/    # Compose Navigation routing
-│   │   │   └── ui/            # UI components (Material 3, Home, Crop, Text Beads, Editor, Palette)
-│   └── src/test/              # JVM white-box unit test suite (150 tests)
 ├── docs/                      # Test specifications, execution reports, and benchmarks
 ├── release/                   # Release documentation and signed APK binaries
 └── scripts/                   # Real-device ADB E2E automation test suite
@@ -103,12 +87,9 @@ perler-beads-android/
 
 ## Quality Assurance and Testing
 
-### 1. JVM White-Box Unit Testing
-Validates Oklab $\leftrightarrow$ sRGB roundtrip precision, TextBeads gradient interpolation, morphological dilation bounds, PDF vector layouts, and slicing algorithms:
-- **Test Count**: 150 automated test cases (100% PASS, 0 failures).
-- **Execution Command**: `./gradlew testReleaseUnitTest --offline`
+v1.4.0 passed 195 JVM tests and 42 Android tests on an Android 35 emulator. See [test steps and results](docs/development-plan.md) for the release APK and upgrade checks.
 
-### 2. Physical Device ADB E2E Automation
+### Earlier physical-device checks
 Built according to the `android-testing-skills` specification, executed end-to-end on a physical Xiaomi Redmi 13C (Android 14):
 - **Suite 1**: Full Image Pipeline (Photo Picker $\rightarrow$ Crop Ratios 1:1/1:2/2:1 $\rightarrow$ Quantization Settings $\rightarrow$ 50×50 Pattern Generation).
 - **Suite 2**: Canvas Tools (Pencil drawing, Eraser, Speckle cleanup, Viewport reset).
@@ -121,14 +102,7 @@ Built according to the `android-testing-skills` specification, executed end-to-e
 
 ---
 
-## Getting Started
-
-### Prerequisites
-- JDK 17 or higher
-- Android SDK (Compile SDK 35 / Min SDK 24 / Target SDK 35)
-- Gradle 8.13+
-
-### Build and Run
+## Build commands
 
 ```bash
 # Clone the repository
@@ -136,7 +110,7 @@ git clone https://github.com/umbra-w/Beadify.git
 cd Beadify
 
 # Run unit tests
-./gradlew testReleaseUnitTest
+./gradlew testDebugUnitTest
 
 # Build Release APK
 ./gradlew assembleRelease

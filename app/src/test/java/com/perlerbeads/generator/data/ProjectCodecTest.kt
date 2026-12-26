@@ -6,6 +6,7 @@ import com.perlerbeads.generator.model.GridData
 import com.perlerbeads.generator.model.GridShape
 import com.perlerbeads.generator.model.MappedPixel
 import com.perlerbeads.generator.model.PixelationMode
+import com.perlerbeads.generator.model.PatternEffect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -55,6 +56,28 @@ class ProjectCodecTest {
             assertNull(decoded.brand)
             assertEquals("P01", decoded.cells[0][0].key)
             assertEquals(legacy, ProjectCodec.encode(decoded))
+        }
+    }
+
+    @Test
+    fun oldPresetsAndExplicitEffectsSurviveProjectReopenWithoutChangingCells() {
+        for (name in listOf("DETAIL", "EASY", "AVERAGE", "DOMINANT", "PIXEL_ART")) {
+            val legacy = "PERLER_PROJECT 1\nNAME old\nSIZE 1 1\nSHAPE SQUARE\nSETTINGS 40 $name false MARD\nROWS\nH07|#000000\n"
+            val decoded = ProjectCodec.decode(legacy)!!
+            val expectedEffect = when (name) {
+                "EASY" -> PatternEffect.EASY
+                "DETAIL" -> PatternEffect.DETAIL
+                else -> PatternEffect.BALANCED
+            }
+            assertEquals(expectedEffect, decoded.effect)
+            assertEquals(if (name == "DETAIL" || name == "EASY") "AVERAGE" else name, decoded.mode.name)
+            val updated = decoded.copy(diffusionStrength = 60, protectOutlines = false)
+            val again = ProjectCodec.decode(ProjectCodec.encode(updated))!!
+            assertEquals(expectedEffect, again.effect)
+            assertEquals(60, again.diffusionStrength)
+            assertEquals(false, again.protectOutlines)
+            assertNull(again.brand)
+            assertEquals("H07", again.cells[0][0].key)
         }
     }
 

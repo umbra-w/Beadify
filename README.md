@@ -4,29 +4,26 @@
 
 [English](./README_EN.md) · [简体中文](./README.md) · [测试规范文档](./docs/TEST_SPECIFICATION.md) · [全量测试报告](./docs/TEST_REPORT.md) · [算法基准评测](./docs/benchmarks/ALGORITHM_BENCHMARK_REPORT.md)
 
----
+## 快速开始
 
-## 软件简介
+- 从 [GitHub Releases](https://github.com/umbra-w/Beadify/releases/latest) 下载安装包，或用 JDK 17 和 Android SDK 35 在仓库根目录构建。
+- 导入图片后[选图片类型和制作效果](docs/screenshots/settings-v1.4.png)。点预览图看散豆和异色相邻数量，再决定用哪一档。
+- [查看 v1.4 测试记录和样图数据](docs/development-plan.md)。
 
-Beadify 是一款专为拼豆（Perler / Fuse / Hama / Artkal Beads）手作玩家、名字牌制作者与像素艺术爱好者打造的 Android 工具软件。
-
-传统网页端工具通常存在大图易崩溃、缺少中文像素字形、色彩映射偏移以及打印尺寸不准等问题。Beadify 采用原生 Android 架构与 Oklab 均匀感知色彩空间算法，实现了从「图像与文字输入 $\rightarrow$ 智能色彩量化与描边 $\rightarrow$ 画布精修与分板施工 $\rightarrow$ 1:1 毫米级印刷导出」的完整闭环。
-
----
+```powershell
+.\gradlew.bat testDebugUnitTest assembleDebug
+```
 
 ## 核心功能
 
-### 1. 图像转拼豆与像素化引擎
-- **双算法模式**：
-  - **卡通模式（Dominant Color）**：基于局部色彩直方图提取主导色，轮廓清晰锐利，适合二次元插画与动漫线稿；
-  - **写实模式（Average Color）**：空间加权颜色平均采样，色彩过渡平滑细腻；
+### 图像转拼豆与像素化引擎
+- **卡通插画**保留轮廓和色块，适合线稿、表情包。**照片写实**保留明暗过渡，适合人像、宠物和风景。
+- 两类都可选**更好拼、均衡、更精细**。更好拼会减少近色散豆，更精细支持调节抖动强度，可能增加散豆。
+- **像素画**可检测规则网格并建议格宽，单独记住限色，跳过抖动、相似色合并和清理。
+- 高级设置按类型和效果提供轮廓保护、清理、近色合并、色板和库存选项。见 [SettingsScreen.kt:149–367](app/src/main/java/com/perlerbeads/generator/ui/settings/SettingsScreen.kt#L149)。
 - **智能裁剪与比例预设**：支持自由裁剪，内置 1:1（正方形）、1:2（垂直长方）、2:1（水平长方）预设比例，支持缩放时锁定比例，方便匹配常用底板规格（如 28×28 标板）；
-- **杂色孤岛自动清理**：基于 8 邻域连通分量分析算法，自动识别并过滤 1~2 粒的离散杂色飞点，大幅降低实体手作拼装难度；
-- **色彩控制与优化**：
-  - 支持 Floyd-Steinberg 误差扩散抖动，呈现细腻色彩阶调；
-  - 支持相似色合并阈值调节，自动归拢相近颜色，减少碎色种类与采购成本。
 
-### 2. 文字拼豆工作台
+### 文字拼豆工作台
 - **文本排版与字号高度**：支持输入中英文文本与数字符号，可自由选择 24 行、32 行、50 行、72 行等网格字号高度；
 - **内置开源像素字体**：内置 3 款遵循 SIL OFL 1.1 开源协议的经典像素字体，并支持系统默认字体：
   - **方舟像素 12px**（Ark Pixel，TakWolf）：经典中文复古点阵风格；
@@ -42,7 +39,7 @@ Beadify 是一款专为拼豆（Perler / Fuse / Hama / Artkal Beads）手作玩�
   - 合成图层优先级：文字笔画 > 描边 > 投影 > 背景；
 - **背景选项**：支持背景填白或纯文字透明底自由切换。
 
-### 3. 画布手工精修与分板施工
+### 画布手工精修与分板施工
 - **画板编辑工具箱**：
   - 手绘画笔涂色、橡皮擦除；
   - 孤立飞点一键清理；
@@ -53,14 +50,11 @@ Beadify 是一款专为拼豆（Perler / Fuse / Hama / Artkal Beads）手作玩�
   - 逐格打勾施工标记，防止实体拼装插豆串行；
 - **工程存档管理**：支持图纸工程多档本地保存、列表缩略图展示、恢复编辑与删除。
 
-### 4. 品牌色板与个人豆仓管理
-- **色卡数据库**：内置 290+ 色完整标准色卡，覆盖国际与国内主流拼豆品牌：
-  - Artkal S（软豆 235 色）、Artkal C（硬豆 174 色）；
-  - Perler（欧美经典标准）；
-  - MARD、COCO、漫漫、盼盼、咪小窝等国内品牌；
+### 品牌色板与个人豆仓管理
+- 支持 MARD、Artkal S/C/A、Perler 和 Hama 六套色板。见 [Model.kt:28–33](app/src/main/java/com/perlerbeads/generator/model/Model.kt#L28)。
 - **个人库存豆仓**：支持标记自备颜色，用量统计表红色高亮标记缺货品种，画布缺色标红警示。
 
-### 5. 1:1 毫米级物理尺寸与全格式导出
+### 1:1 毫米级物理尺寸与全格式导出
 - **高清矢量 PDF 打印**：
   - 采用 300 DPI 矢量级绘图输出，色号与格线放大不失真；
   - 精确支持 **2.6mm（迷你豆）** 与 **5.0mm（标准豆）** 真实物理孔距 1:1 打印，打印后可直接将透明插豆板覆盖在图纸上方施工；
@@ -77,19 +71,9 @@ Beadify 是一款专为拼豆（Perler / Fuse / Hama / Artkal Beads）手作玩�
 
 项目采用 Clean Architecture 分层架构与 MVI/MVVM 状态流：
 
-```
-perler-beads-android/
+```text
+Beadify/
 ├── app/
-│   ├── src/main/
-│   │   ├── assets/fonts/       # 内置开源像素字体 (Ark Pixel, Fusion Pixel, Press Start 2P)
-│   │   ├── java/com/perlerbeads/generator/
-│   │   │   ├── algorithm/     # 核心算法（Oklab转换、像素化量化、TextBeads形态学膨胀、抖动、孤岛消除）
-│   │   │   ├── data/          # 数据层（色板数据库、豆仓持久化、工程本地存储）
-│   │   │   ├── export/        # 导出引擎（300 DPI 矢量 PDF、多格式 CSV 与 PNG 渲染）
-│   │   │   ├── model/         # 数据模型与不可变状态
-│   │   │   ├── navigation/    # Compose Navigation 路由导航
-│   │   │   └── ui/            # UI 层（Material 3、首页、裁剪、文字拼豆、编辑器、色板、分板）
-│   └── src/test/              # JVM 白盒单元测试套件（150 项测试）
 ├── docs/                      # 测试规范、测试报告与基准评测报告
 ├── release/                   # 发布说明与发行 APK 产物
 └── scripts/                   # 基于 android-testing-skills 的真机 ADB 自动化端到端测试套件
@@ -103,12 +87,9 @@ perler-beads-android/
 
 ## 质量保证与测试体系
 
-### 1. JVM 白盒单元测试
-覆盖色彩转换往返精度（Oklab $\leftrightarrow$ sRGB）、TextBeads 渐变插值与形态学膨胀边界、PDF 导出布局、切片算法等关键模块：
-- **测试数量**：150 个用例全部通过（0 failure）
-- **执行命令**：`./gradlew testReleaseUnitTest --offline`
+v1.4.0 通过了 195 项 JVM 测试和 42 项 Android 35 模拟器测试。发布包流程与覆盖升级见[测试记录](docs/development-plan.md)。
 
-### 2. 真机自动化端到端测试（ADB E2E）
+### 历史真机测试
 基于 `android-testing-skills` 规范编写，在物理真机（Xiaomi Redmi 13C，Android 14）上自动化执行：
 - **Suite 1**：主链路全流程（选图 $\rightarrow$ 自由/1:1/1:2/2:1 比例预设切换 $\rightarrow$ 参数配置 $\rightarrow$ 50×50 生成）
 - **Suite 2**：编辑器画布工具（画笔手绘、橡皮擦除、飞点清理、视口重置）
@@ -121,14 +102,7 @@ perler-beads-android/
 
 ---
 
-## 快速开始
-
-### 环境要求
-- JDK 17+
-- Android SDK（Compile SDK 35 / Min SDK 24 / Target SDK 35）
-- Gradle 8.13+
-
-### 编译与运行
+## 常用命令
 
 ```bash
 # 克隆仓库
@@ -136,7 +110,7 @@ git clone https://github.com/umbra-w/Beadify.git
 cd Beadify
 
 # 运行单元测试
-./gradlew testReleaseUnitTest
+./gradlew testDebugUnitTest
 
 # 编译 Release APK
 ./gradlew assembleRelease

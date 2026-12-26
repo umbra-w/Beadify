@@ -38,9 +38,29 @@ enum class BeadBrand(
     }
 }
 
-/** 卡通和真实可手动开启传统抖动。其余模式自带映射策略。 */
-enum class PixelationMode(val classicDithering: Boolean = false) {
-    DOMINANT(true), AVERAGE(true), DETAIL, EASY, PIXEL_ART
+/** 图片类型只决定如何采样和选色。旧的两个照片预设在读取时拆成类型和制作效果。 */
+enum class PixelationMode {
+    DOMINANT, AVERAGE, PIXEL_ART;
+
+    companion object {
+        fun fromStored(name: String?) = when (name) {
+            "EASY", "DETAIL" -> AVERAGE
+            else -> entries.firstOrNull { it.name == name } ?: DOMINANT
+        }
+    }
+}
+
+enum class PatternEffect {
+    EASY, BALANCED, DETAIL;
+
+    companion object {
+        fun fromStored(mode: String?, effect: String?, classic: Boolean): PatternEffect =
+            entries.firstOrNull { it.name == effect } ?: when (mode) {
+                "EASY" -> EASY
+                "DETAIL" -> DETAIL
+                else -> if (classic) DETAIL else BALANCED
+            }
+    }
 }
 
 /** 画板形状。 */

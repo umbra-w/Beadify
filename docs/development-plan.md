@@ -118,3 +118,39 @@ Gradle 输出 `BUILD SUCCESSFUL`，175 项单元测试通过，无跳过。Andro
 - `algorithm/FloodFill.kt:17` 与 `ui/editor/AppViewModel.kt:489,530` 按圆框编辑。`ui/editor/EditorScreen.kt:221,313` 同步圆框位置并识别静止长按。50×50 卡通样图去背景从 1976 粒变为 829 粒，提示从误报 1671 粒改为 1147 粒。`export/Exporter.kt:296` 写完再发布。核对了两种 PNG 的尺寸和两种尺寸 PDF 的文件头尾，采购清单与图纸 CSV 回导均为 829 粒。
 - `ui/board/BoardWorkScreen.kt:314` 与 `ui/editor/AppViewModel.kt:759` 区分单击、双击，依次寻找未完成板。10×10 图纸从 250% 切换板规格后只勾到目标 A02。`PatternWorkflowTest.kt:224` 覆盖回绕与空板。`ui/editor/EditorScreen.kt:594` 可重新配置 AI 地址。成功和迟到响应使用本地回环服务，分享只到系统选择器，未测真机或线上服务。
 - 2026-12-26 发布 v1.3.0（`app/build.gradle.kts:15–16`，版本码 4）。沿用第 46–51 行命令，193 项单测和 39 项 Android 测试通过，发布包 v2 签名有效。在 Android 35 上从 GitHub v1.2.0 用 `adb -s emulator-5582 install -r release/Beadify-v1.3.0-release.apk` 覆盖安装，输出 `Success`。重开旧项目仍为 10×10、100 粒，A02 进度为 1/1（`ui/editor/AppViewModel.kt:718,1057`）。
+
+## v1.4.0 图片类型与制作效果
+
+2026-12-27 · DONE · 基线 `59a40e5`。方案审查、实现评审和修复复评无未决 P0/P1。[设置页截图](screenshots/settings-v1.4.png)和[逐图数据](benchmarks/effects-v1.4.csv)。
+
+- `app/src/main/java/com/perlerbeads/generator/ui/settings/SettingsScreen.kt:147–168,282–313` 分开选择图片类型和效果。`PatternPreview.kt:36–39,77–82` 按总格数 ≤900、≤2500、≤6400 和更大分配 16、24、32 和 48 色上限。像素画单独记住上限，默认不限。
+- `algorithm/Pixelation.kt:74–95` 让像素画跳过扩散、合并与清理。更好拼先按邻域调整，再清理色差 ≤8 的孤立单颗。更精细默认采用 40% 保边抖动，可调 10%～100%。`algorithm/PatternMapping.kt:24–40` 保护纯色插画。18 组插画精细档从首轮合计 1232 颗散豆降至 10 颗，与均衡持平。
+- `algorithm/AssemblyEstimate.kt:9–40` 按八邻域判断散豆，沿右侧和下侧计异色边。只统计可见格子，难度为相对估计。`ui/settings/PreviewPanel.kt:93–111` 限定放大区域并等比显示竖图。
+- `model/Model.kt:42–61`、`data/SettingsStore.kt:40–50`、`data/ProjectCodec.kt:64–67,124–126` 迁移旧模式，避免照片限色在重启后串到像素画。`ui/editor/AppViewModel.kt:951,1015–1017,1076–1078` 让文字画笔优先使用成图已有色，保存并恢复项目的制作效果。
+
+### 同图对照
+
+桌面 JVM 用 ARGB 适配器调用实际 Kotlin 算法。六张 scikit-image 照片和三张仓库插画各用 28、50、80 格宽度，MARD 不限色或限 16 色。见 `benchmarks/effects-v1.4.csv:2–109,110–163`，limit 为 0 表示不限。每档照片共 90,372 格。以面积采样色为参考，误差为按格数加权的 Oklab 均方根距离乘 100，局部误差先在 3×3 邻域平均。
+
+| 照片效果 | 散豆 | 异色相邻 | 单格误差 | 局部误差 |
+| --- | ---: | ---: | ---: | ---: |
+| 更好拼 | 5086 颗 | 62028 处 | 3.697 | 2.548 |
+| 均衡 | 9971 颗 | 82299 处 | 3.586 | 2.431 |
+| 更精细 | 11933 颗 | 97629 处 | 3.686 | 2.157 |
+
+36 组照片中，更好拼的散豆和异色相邻均少于均衡，更精细的局部误差均低于均衡。更好拼的单格误差略升，更精细需要更多换色。
+
+### 回归与覆盖升级
+
+沿用第 46–51 行命令，Android 35 测试设备换为 `emulator-5586`。Debug、Release 均输出 `BUILD SUCCESSFUL`，195 项 JVM 测试失败和跳过均为 0，Android 输出 `OK (42 tests)`，签名校验输出 `Verifies`。以下命令分别用于全新安装和已准备 v1.3.0 项目的专用模拟器。
+
+```powershell
+adb -s emulator-5582 install release/Beadify-v1.4.0-release.apk
+python -X utf8 -B scripts/check_ui_branches.py emulator-5582
+adb -s emulator-5584 install -r release/Beadify-v1.4.0-release.apk
+```
+
+- `navigation/Screen.kt:5–12` 的八个页面均走过。`scripts/check_ui_branches.py:136–455` 在 600×1200、240 dpi 模拟器通过 10 组 79 项检查。覆盖相册、相机、文字、编辑工具、品牌、分板、保存返回、项目删除、CSV 导入和豆仓。读回两份 PNG、两种豆径 PDF 和两份 CSV。26×24 图纸与采购清单逐色一致，共 11 色、624 粒。
+- 补充实操覆盖四种裁剪比例、缩放复位、20 和 200 格、自动和手动限色、两种抖动、清理和轮廓开关、横竖圆板、空色板和零库存、平替撤回、镜像及三档网格线。29×23 像素画预览和编辑均为 385 粒。300 dpi 下竖图放大可见统计与关闭按钮。圆板编辑后回收进程，恢复 432 粒。
+- `app/src/androidTest/java/com/perlerbeads/generator/PatternWorkflowTest.kt:351,402,430,453,512,579,614,649,671,694` 覆盖类型与效果、旧偏好、限色、过期预览、AI 替换与迟到响应、相机方向及文字参数。AI 成功路径用本地回环，界面另测非法地址和连接失败。分享只到系统选择器。未测真机、外部服务或实物打印。
+- 覆盖安装输出 `Success`。版本码 5，证书与 v1.3.0 相同。旧项目 50×50、2500 粒，已拼 841 粒，重开后均保留。旧精细还原显示为照片写实和更精细。见 `app/build.gradle.kts:13–16`、`ui/editor/AppViewModel.kt:1068–1104`。

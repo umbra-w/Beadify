@@ -10,6 +10,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.perlerbeads.generator.navigation.Screen
 import com.perlerbeads.generator.ui.board.BoardWorkScreen
 import com.perlerbeads.generator.ui.crop.CropScreen
@@ -65,9 +66,14 @@ class MainActivity : ComponentActivity() {
                     when (vm.screen) {
                         Screen.Home -> HomeScreen(vm)
                         Screen.Crop -> CropScreen(vm)
-                        Screen.Settings -> SettingsScreen(vm)
+                        Screen.Settings, Screen.Palette -> {
+                            // 从豆仓回来后，保留当前图片的高级设置展开状态和滚动位置。
+                            val settingsState = rememberSaveableStateHolder()
+                            if (vm.screen == Screen.Settings) {
+                                settingsState.SaveableStateProvider("settings") { SettingsScreen(vm) }
+                            } else PaletteManagerScreen(vm)
+                        }
                         Screen.Editor -> EditorScreen(vm)
-                        Screen.Palette -> PaletteManagerScreen(vm)
                         Screen.BoardWork -> BoardWorkScreen(vm)
                         Screen.TextBeads -> TextBeadsScreen(vm)
                         Screen.Projects -> ProjectsScreen(vm)

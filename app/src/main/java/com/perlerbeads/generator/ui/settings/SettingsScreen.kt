@@ -1,6 +1,15 @@
 package com.perlerbeads.generator.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.perlerbeads.generator.model.PatternEffect
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -60,8 +69,13 @@ fun SettingsScreen(vm: AppViewModel) {
     val source = vm.bitmap ?: return
     val initial = remember(source) { PixelationDraft.from(vm.settings) }
     val draft = vm.settingsDraft ?: initial
-    val (granularity, mode, gridShape, dithering, maxColors, similarityThreshold,
+    val (granularity, mode, gridShape, dithering, _, similarityThreshold,
         cleanupIslands, circleOffsetX, circleOffsetY) = draft
+    val pixel = mode == PixelationMode.PIXEL_ART
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(vm.activePalette.isEmpty()) {
+        if (vm.activePalette.isEmpty()) advanced = true
+    }
     val request = PatternRequest(source, vm.activePalette, draft)
     var displayed by remember(source) { mutableStateOf<PreviewImage?>(null) }
     var error by remember(request) { mutableStateOf<String?>(null) }
@@ -130,41 +144,34 @@ fun SettingsScreen(vm: AppViewModel) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            Text("生成模式", style = MaterialTheme.typography.titleMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val modes = listOf(
-                    PixelationMode.DETAIL to "精细还原",
-                    PixelationMode.EASY to "易拼模式",
-                    PixelationMode.PIXEL_ART to "像素画还原",
-                    PixelationMode.DOMINANT to "卡通（主色）",
-                    PixelationMode.AVERAGE to "真实（平均）"
-                )
-                modes.forEach { (option, label) ->
-                    FilterChip(
-                        enabled = !vm.processing,
-                        selected = mode == option,
-                        onClick = { vm.settingsDraft = draft.copy(mode = option) },
-                        label = { Text(label) }
-                    )
-                }
+            Text("图片类型", style = MaterialTheme.typography.titleMedium)
+            Choices(listOf("卡通插画", "照片写实", "像素画"), mode.ordinal, !vm.processing) {
+                vm.settingsDraft = draft.copy(mode = PixelationMode.entries[it])
             }
-            Text(
-                when (mode) {
-                    PixelationMode.DETAIL -> "适合照片。只在平缓的区域轻微抖动，保留明暗层次和轮廓。"
-                    PixelationMode.EASY -> "让相近的颜色连成片，减少零散单颗。想再简化，可开启自动清理。"
-                    PixelationMode.PIXEL_ART -> "按格心取色，避开模糊边缘。规则放大的像素画建议使用整图。"
-                    PixelationMode.DOMINANT -> "保留大色块、细线和高光，适合卡通和插画。"
-                    PixelationMode.AVERAGE -> "按人眼感知混合颜色，限色时优先降低全图色差，适合照片。"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (pixel) {
+                Text("按原网格取色，关闭抖动、合并和清理。建议使用整图。",
+                    style = MaterialTheme.typography.bodySmall)
+            } else {
+                Spacer(Modifier.height(12.dp))
+                Text("制作效果", style = MaterialTheme.typography.titleMedium)
+                Choices(listOf("更好拼", "均衡", "更精细"), draft.effect.ordinal, !vm.processing) {
+                    vm.settingsDraft = draft.copy(effect = PatternEffect.entries[it])
+                }
+                val hint = when (draft.effect) {
+                    PatternEffect.EASY -> "让近色连成片，减少散豆和频繁换色。"
+                    PatternEffect.BALANCED -> if (mode == PixelationMode.DOMINANT) "优先保留主色块，适合插画、线稿和表情包。"
+                        else "按视觉感知混合颜色，适合人像、宠物和风景。"
+                    PatternEffect.DETAIL -> if (dithering) "传统抖动让渐变更平滑，也会增加散豆。"
+                        else "平缓区域轻微抖动，保留明暗层次，可能增加散豆。"
+                }
+                Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
 
             Spacer(Modifier.height(8.dp))
             // 粒度
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "横向格子数量：$granularity",
+                    "图纸宽度  $granularity 格",
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f)
                 )
@@ -201,95 +208,20 @@ fun SettingsScreen(vm: AppViewModel) {
                     )
                 }
             }
-            if (mode.classicDithering) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("抖动过渡", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "适合部分照片渐变，可能增加单颗杂色。卡通图建议关闭。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        enabled = !vm.processing, checked = dithering,
-                        onCheckedChange = { vm.settingsDraft = draft.copy(dithering = it) }
-                    )
-                }
+            val limitLabel = when (draft.colorLimit) {
+                -1 -> "自动 · 最多 ${request.limit} 色"
+                0 -> "不限"
+                else -> "${draft.colorLimit} 色"
             }
-
-            Spacer(Modifier.height(16.dp))
-
-            // 受控色数限制 (Max Colors)
-            Text("色数上限", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "限制图纸使用的最大颜色数量，精简配料成本，突出画面主体",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val limits = listOf(
-                    0 to "不限制",
-                    16 to "16 色",
-                    24 to "24 色",
-                    32 to "32 色",
-                    48 to "48 色"
-                )
-                limits.forEach { (limit, label) ->
-                    FilterChip(
-                        enabled = !vm.processing,
-                        selected = maxColors == limit,
-                        onClick = { vm.settingsDraft = draft.copy(maxColors = limit) },
-                        label = { Text(label) }
-                    )
-                }
+            Text("色数上限    $limitLabel", style = MaterialTheme.typography.titleMedium)
+            val limits = if (pixel) listOf(0, 16, 24, 32, 48) else listOf(-1, 16, 24, 32, 48, 0)
+            Choices(limits.map { when (it) { -1 -> "自动"; 0 -> "不限"; else -> it.toString() } },
+                limits.indexOf(draft.colorLimit), !vm.processing) {
+                vm.settingsDraft = draft.withLimit(limits[it])
             }
+            if (pixel && draft.colorLimit > 0) Text("限色会替换部分原色。", style = MaterialTheme.typography.bodySmall)
 
-            Spacer(Modifier.height(16.dp))
-
-            // 相似颜色合并 (Similarity Threshold)
-            val stVal = similarityThreshold
-            val stDesc = when {
-                stVal == 0 -> "0（关闭）"
-                stVal <= 5 -> "$stVal（轻度合并）"
-                stVal < 15 -> "$stVal（适度合并）"
-                else -> "$stVal（强力合并）"
-            }
-            Text("相似颜色合并：$stDesc", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "限色后再合并近色。照片建议从 0 或 5 开始，数值越高越容易丢失明暗层次。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Slider(
-                enabled = !vm.processing,
-                value = similarityThreshold.toFloat(),
-                onValueChange = { vm.settingsDraft = draft.copy(similarityThreshold = it.roundToInt()) },
-                valueRange = 0f..60f,
-                steps = 11
-            )
-
-            Spacer(Modifier.height(16.dp))
-
-            // 孤立噪点自动清理 (Island Cleanup)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("自动清理孤立飞点", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "合并 1～2 格的近色杂点，保留反差明显的眼睛和高光。编辑页可手动加强清理。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(enabled = !vm.processing, checked = cleanupIslands, onCheckedChange = { vm.settingsDraft = draft.copy(cleanupIslands = it) })
-            }
-
-            Spacer(Modifier.height(16.dp))
-
+            Spacer(Modifier.height(12.dp))
             // 画板形状
             Text("画板形状", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
@@ -344,101 +276,137 @@ fun SettingsScreen(vm: AppViewModel) {
 
             Spacer(Modifier.height(16.dp))
 
-            // 拼豆品牌与色板
-            Text("拼豆品牌与色卡", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                com.perlerbeads.generator.model.BeadBrand.entries.forEach { brand ->
-                    FilterChip(
-                        enabled = !vm.processing,
-                        selected = vm.currentBrand == brand,
-                        onClick = { vm.setBeadBrand(brand) },
-                        label = { Text(brand.displayName) }
+            OutlinedButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (advanced) "收起高级设置" else "高级设置 · 色板与库存")
+            }
+            if (advanced) {
+                if (!pixel) {
+                    if (mode == PixelationMode.DOMINANT) {
+                        SettingSwitch("轮廓保护", draft.protectOutlines, !vm.processing) {
+                            vm.settingsDraft = draft.copy(protectOutlines = it)
+                        }
+                    }
+                    if (draft.effect == PatternEffect.DETAIL) {
+                        Text("抖动方式", style = MaterialTheme.typography.titleMedium)
+                        Choices(listOf("保边抖动", "传统抖动"), if (dithering) 1 else 0, !vm.processing) {
+                            vm.settingsDraft = draft.copy(dithering = it == 1)
+                        }
+                        Text("抖动强度  ${draft.diffusionStrength}%", style = MaterialTheme.typography.bodyMedium)
+                        Slider(
+                            enabled = !vm.processing, value = draft.diffusionStrength.toFloat(),
+                            onValueChange = { vm.settingsDraft = draft.copy(diffusionStrength = it.roundToInt()) },
+                            valueRange = 10f..100f, steps = 8
+                        )
+                    } else {
+                        SettingSwitch(if (draft.effect == PatternEffect.EASY) "加强清理飞点" else "自动清理孤立飞点", cleanupIslands, !vm.processing) {
+                            vm.settingsDraft = draft.copy(cleanupIslands = it)
+                        }
+                    }
+                    Text("相似颜色合并  ${if (similarityThreshold == 0) "关闭" else similarityThreshold}",
+                        style = MaterialTheme.typography.titleMedium)
+                    Text("数值越高，用色越少，也越容易丢失层次。", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        enabled = !vm.processing, value = similarityThreshold.toFloat(),
+                        onValueChange = { vm.settingsDraft = draft.copy(similarityThreshold = it.roundToInt()) },
+                        valueRange = 0f..60f, steps = 11
                     )
                 }
-            }
-
-            // 若选国内通用，则显示店家色号系统
-            if (vm.currentBrand == com.perlerbeads.generator.model.BeadBrand.MARD) {
-                Spacer(Modifier.height(12.dp))
-                Text("色号系统", style = MaterialTheme.typography.titleMedium)
+                // 拼豆品牌与色板
+                Text("拼豆品牌与色卡", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ColorSystem.entries.forEach { cs ->
+                    com.perlerbeads.generator.model.BeadBrand.entries.forEach { brand ->
                         FilterChip(
                             enabled = !vm.processing,
-                            selected = colorSystem == cs,
-                            onClick = {
-                                colorSystem = cs
-                                vm.setColorSystem(cs)
-                            },
-                            label = { Text(cs.key) }
+                            selected = vm.currentBrand == brand,
+                            onClick = { vm.setBeadBrand(brand) },
+                            label = { Text(brand.displayName) }
                         )
                     }
                 }
-            }
 
-            Spacer(Modifier.height(16.dp))
+                // 若选国内通用，则显示店家色号系统
+                if (vm.currentBrand == com.perlerbeads.generator.model.BeadBrand.MARD) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("色号系统", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ColorSystem.entries.forEach { cs ->
+                            FilterChip(
+                                enabled = !vm.processing,
+                                selected = colorSystem == cs,
+                                onClick = {
+                                    colorSystem = cs
+                                    vm.setColorSystem(cs)
+                                },
+                                label = { Text(cs.key) }
+                            )
+                        }
+                    }
+                }
 
-            // 豆仓库存约束
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("只用豆仓库存颜色生成", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "只从已启用且标记为有库存的颜色中选色",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Spacer(Modifier.height(16.dp))
+
+                // 豆仓库存约束
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("只用豆仓库存颜色生成", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "只从已启用且标记为有库存的颜色中选色",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        enabled = !vm.processing,
+                        checked = onlyInStock,
+                        onCheckedChange = {
+                            onlyInStock = it
+                            vm.settings.onlyInStockGeneration = it
+                            vm.refreshActivePalette()
+                        }
                     )
                 }
-                Switch(
-                    enabled = !vm.processing,
-                    checked = onlyInStock,
-                    onCheckedChange = {
-                        onlyInStock = it
-                        vm.settings.onlyInStockGeneration = it
-                        vm.refreshActivePalette()
-                    }
-                )
-            }
 
-            Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(16.dp))
 
-            // 当前色板概览
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "当前色板：${vm.activePalette.size} 色",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedButton(
-                    enabled = !vm.processing,
-                    onClick = {
-                        vm.navigate(Screen.Palette)
+                // 当前色板概览
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "当前色板：${vm.activePalette.size} 色",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        enabled = !vm.processing,
+                        onClick = {
+                            vm.navigate(Screen.Palette)
+                        }
+                    ) {
+                        Text("管理色板与豆仓")
                     }
-                ) {
-                    Text("管理色板与豆仓")
                 }
-            }
 
-            if (vm.activePalette.isEmpty()) {
-                Text(
-                    if (onlyInStock) "没有可用库存色，请检查已启用的颜色和豆仓库存。"
-                    else "色板为空，请至少启用一种颜色。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
+                if (vm.activePalette.isEmpty()) {
+                    Text(
+                        if (onlyInStock) "没有可用库存色，请检查已启用的颜色和豆仓库存。"
+                        else "色板为空，请至少启用一种颜色。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
 
+            }
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -458,4 +426,34 @@ private fun describeCircleOffset(v: Float, vertical: Boolean): String {
         else -> if (vertical) "最底部" else "最右侧"
     }
     return "$pos（$pct%）"
+}
+
+@Composable
+private fun Choices(labels: List<String>, selected: Int, enabled: Boolean, onSelect: (Int) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceVariant).padding(3.dp).selectableGroup()
+    ) {
+        labels.forEachIndexed { index, label ->
+            val active = index == selected
+            Text(
+                label, textAlign = TextAlign.Center,
+                color = if (active) colors.onPrimary else colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f).clip(RoundedCornerShape(11.dp))
+                    .background(if (active) colors.primary else colors.surfaceVariant)
+                    .selectable(active, enabled, Role.RadioButton) { onSelect(index) }
+                    .padding(vertical = 14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Switch(enabled = enabled, checked = checked, onCheckedChange = onChange)
+    }
 }

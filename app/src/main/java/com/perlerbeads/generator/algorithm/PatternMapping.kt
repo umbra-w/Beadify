@@ -10,7 +10,9 @@ import kotlin.math.sqrt
 /** 蛇形 Floyd–Steinberg。只在平坦区域传递有限误差，保护轮廓和透明格。 */
 internal fun quantizeEdgeAware(
     reps: Array<Array<RgbColor?>>,
-    palette: List<PaletteColor>
+    palette: List<PaletteColor>,
+    strength: Double = 0.4,
+    preserveSolidFills: Boolean = false
 ): Array<Array<MappedPixel>> {
     val width = reps.firstOrNull()?.size ?: 0
     val height = reps.size
@@ -20,6 +22,13 @@ internal fun quantizeEdgeAware(
     // 按原始代表色检测四邻边界，避免抖动生成的颜色反过来影响检测。
     for (y in reps.indices) for (x in 0 until width) {
         val lab = samples[y][x] ?: continue
+        // 卡通的纯色块没有渐变需要恢复，扩散量化误差只会凭空增加杂点。
+        if (preserveSolidFills && listOfNotNull(
+                samples[y].getOrNull(x - 1), samples[y].getOrNull(x + 1),
+                samples.getOrNull(y - 1)?.get(x), samples.getOrNull(y + 1)?.get(x)
+            ).none { lab.distance(it) in 0.6..8.0 }) {
+            flat[y][x] = false
+        }
         val left = samples[y].getOrNull(x - 1)
         val above = samples.getOrNull(y - 1)?.get(x)
         if (left != null && lab.distance(left) > 8.0) {
@@ -56,9 +65,9 @@ internal fun quantizeEdgeAware(
             if (!flat[y][x]) continue
 
             val bead = palette[index].rgb
-            val er = ((r - bead.r) * 0.4).coerceIn(-12.0, 12.0)
-            val eg = ((g - bead.g) * 0.4).coerceIn(-12.0, 12.0)
-            val eb = ((b - bead.b) * 0.4).coerceIn(-12.0, 12.0)
+            val er = ((r - bead.r) * strength).coerceIn(-12.0, 12.0)
+            val eg = ((g - bead.g) * strength).coerceIn(-12.0, 12.0)
+            val eb = ((b - bead.b) * strength).coerceIn(-12.0, 12.0)
             fun spread(nx: Int, ny: Int, weight: Double) {
                 if (nx !in 0 until width || ny >= height || !flat[ny][nx]) return
                 if (samples[y][x]!!.distance(samples[ny][nx]!!) > 13.0) return

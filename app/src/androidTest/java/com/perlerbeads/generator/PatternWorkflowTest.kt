@@ -355,11 +355,11 @@ class PatternWorkflowTest {
                 if (x in 30..36) continue
                 image.setPixel(x, y, android.graphics.Color.rgb(x * 3, y * 5, (x + y) * 2))
             }
-            for (mode in PixelationMode.entries) {
+            for (mode in PixelationMode.entries) for (effect in PatternEffect.entries) {
                 onCropDone(image)
                 val previous = settings.mode
                 val draft = PixelationDraft(
-                    30, mode, GridShape.SQUARE, true, 16, 0, false, 0f, 0.5f
+                    30, mode, GridShape.SQUARE, true, 16, 0, false, 0f, 0.5f, effect = effect, pixelMaxColors = 16
                 )
                 val square = PatternRequest(image, activePalette, draft).render()
                 val circle = draft.copy(gridShape = GridShape.CIRCLE, circleOffsetX = 1f)
@@ -387,7 +387,8 @@ class PatternWorkflowTest {
                 assertEquals(beads, totalBeadCount)
                 assertEquals(result.stats, stats)
                 assertEquals(mode, settings.mode)
-                assertEquals(mode.classicDithering, settings.dithering)
+                assertEquals(effect, settings.effect)
+                assertTrue(settings.dithering)
                 assertEquals(Screen.Editor, screen)
                 assertNull(settingsDraft)
                 goBack()
@@ -395,6 +396,88 @@ class PatternWorkflowTest {
         } finally {
             image.recycle()
         }
+    }
+
+    @Test
+    fun oldPreferencesAndPixelBudgetAreIndependent() = withEditor {
+        val app = getApplication<Application>()
+        val prefs = app.getSharedPreferences("perler_prefs", Context.MODE_PRIVATE)
+        for (name in listOf("EASY", "DETAIL", "DOMINANT", "AVERAGE", "PIXEL_ART")) {
+            prefs.edit().clear().putString("pixelation_mode", name).putInt("max_colors", 16)
+                .putBoolean("dithering", name == "AVERAGE").commit()
+            val store = com.perlerbeads.generator.data.SettingsStore(app)
+            val draft = PixelationDraft.from(store)
+            assertEquals(if (name == "PIXEL_ART") 16 else 0, draft.pixelMaxColors)
+            assertEquals(when (name) {
+                "EASY" -> PatternEffect.EASY
+                "DETAIL", "AVERAGE" -> PatternEffect.DETAIL
+                else -> PatternEffect.BALANCED
+            }, draft.effect)
+            if (name in listOf("EASY", "DETAIL")) assertEquals(PixelationMode.AVERAGE, draft.mode)
+            store.mode = PixelationMode.PIXEL_ART
+            assertEquals(draft.pixelMaxColors, com.perlerbeads.generator.data.SettingsStore(app).pixelMaxColors)
+            val pixel = draft.copy(mode = PixelationMode.PIXEL_ART).withLimit(32)
+            pixel.save(store)
+            val next = PixelationDraft.from(store)
+            assertEquals(32, next.colorLimit)
+            assertEquals(16, next.copy(mode = PixelationMode.AVERAGE).colorLimit)
+            assertEquals(draft.effect, next.effect)
+            assertEquals(draft.dithering, next.dithering)
+        }
+    }
+
+    @Test
+    fun pixelArtIgnoresHiddenAdjustmentsAndPreservesOriginalColors() = withEditor {
+        val image = Bitmap.createBitmap(28, 28, Bitmap.Config.ARGB_8888)
+        try {
+            val colors = activePalette.take(28)
+            for (r in 0..27) for (c in 0..27) {
+                val index = if (r == 1 && c == 2) 0 else c
+                image.setPixel(c, r, android.graphics.Color.parseColor(colors[index].hex))
+            }
+            image.setPixel(5, 5, 0)
+            val draft = PixelationDraft(28, PixelationMode.PIXEL_ART, GridShape.SQUARE, true, 16, 60, true, 0f, 0f)
+            for (effect in PatternEffect.entries) {
+                val request = PatternRequest(image, activePalette, draft.copy(effect = effect))
+                val result = request.render()
+                assertEquals(28, result.stats.counts.size)
+                assertEquals(783, result.stats.totalCount)
+                assertTrue(result.grid.cells[5][5].isExternal)
+                assertEquals(colors.first().hex, result.grid.cells[1][2].colorHex)
+                assertTrue(request.copy(draft = draft.withLimit(16)).render().stats.counts.size <= 16)
+            }
+        } finally { image.recycle() }
+    }
+
+    @Test
+    fun budgetsAndEffectsReachThePreviewAndAiPath() = withEditor {
+        val image = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0..79) for (x in 0..79) {
+                image.setPixel(x, y, android.graphics.Color.rgb(x * 3, y * 3, 50 + (x + y) % 100))
+            }
+            val base = PixelationDraft(50, PixelationMode.AVERAGE, GridShape.SQUARE, false, -1, 0, false, 0f, 0f)
+            for ((w, cap) in listOf(30 to 16, 31 to 24, 50 to 24, 51 to 32, 80 to 32, 81 to 48)) {
+                assertEquals(cap, PatternRequest(image, activePalette, base.copy(granularity = w)).limit)
+            }
+            val balanced = PatternRequest(image, activePalette, base).render()
+            val easy = PatternRequest(image, activePalette, base.copy(effect = PatternEffect.EASY)).render(balanced)
+            val fine = base.copy(effect = PatternEffect.DETAIL, diffusionStrength = 60)
+            val detail = PatternRequest(image, activePalette, fine).render(easy)
+            assertTrue(easy.estimate.boundaries < balanced.estimate.boundaries)
+            assertFalse(detail.grid.cells.contentDeepEquals(balanced.grid.cells))
+            assertTrue(detail.grid.cells.contentDeepEquals(
+                PatternRequest(image, activePalette, fine.copy(cleanupIslands = true)).render().grid.cells))
+            onCropDone(image)
+            settingsDraft = fine
+            generateAndWait { generate(detail) }
+            val beforeAi = gridData
+            replyToAi(image)
+            assertNotSame(toast, beforeAi, gridData)
+            assertTrue(toast, detail.grid.cells.contentDeepEquals(gridData!!.cells))
+            assertEquals(60, settings.diffusionStrength)
+            assertEquals(PatternEffect.DETAIL, settings.effect)
+        } finally { image.recycle() }
     }
 
     @Test
@@ -439,6 +522,8 @@ class PatternWorkflowTest {
                 assertNull(gridData)
                 assertEquals(Screen.Settings, screen)
             }
+            settingsDraft = draft.copy(effect = PatternEffect.DETAIL)
+            reject()
             settingsDraft = draft.copy(granularity = 28)
             reject()
             assertEquals(draft.granularity, settings.granularity)
@@ -628,6 +713,7 @@ class PatternWorkflowTest {
                 assertEquals(size, gridData!!.m)
                 assertTrue(totalBeadCount > 0)
                 assertTrue(valid.containsAll(stats!!.counts.keys))
+                assertTrue(selectedPaintColor?.hex in stats!!.counts.keys)
             }
         }
     }

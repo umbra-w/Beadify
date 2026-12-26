@@ -948,7 +948,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 settingsDraft = null
                 clearEditHistory()
                 recomputeStats()
-                selectedPaintColor = c
+                selectedPaintColor = gridPalette.firstOrNull { it.hex == c.hex } ?: gridPalette.firstOrNull() ?: c
                 toast = null
                 navigate(Screen.Editor)
             } catch (e: Exception) {
@@ -1012,6 +1012,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             dithering = settings.dithering,
             colorSystemKey = settings.colorSystem.key,
             brand = currentBrand,
+            effect = settings.effect,
+            diffusionStrength = settings.diffusionStrength,
+            protectOutlines = settings.protectOutlines,
             cells = g.cells
         )
     }
@@ -1070,6 +1073,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         settings.granularity = p.granularity
         settings.mode = p.mode
         settings.dithering = p.dithering
+        settings.effect = p.effect
+        settings.diffusionStrength = p.diffusionStrength
+        settings.protectOutlines = p.protectOutlines
         settings.colorSystem = ColorSystem.fromKey(p.colorSystemKey)
         // 旧项目没有品牌，只有色号与 HEX 均唯一对应时才能推断。
         val first = p.cells.firstNotNullOfOrNull { row -> row.firstOrNull { !it.isExternal } }

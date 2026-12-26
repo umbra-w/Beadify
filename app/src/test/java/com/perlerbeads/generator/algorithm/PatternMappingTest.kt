@@ -42,6 +42,30 @@ class PatternMappingTest {
     }
 
     @Test
+    fun cartoonSolidFillStaysSolidEvenWhenPhotographicDiffusionWouldAlternate() {
+        val reps = Array(6) { Array<RgbColor?>(10) { gray(105) } }
+        val art = quantizeEdgeAware(reps, palette, strength = 1.0, preserveSolidFills = true)
+        assertTrue(art.all { row -> row.all { it == b } })
+        assertTrue(quantizeEdgeAware(reps, palette).any { row -> row.any { it == a } })
+    }
+
+    @Test
+    fun difficultyCountsDiagonalsAndIgnoresTransparentAndOutsideCells() {
+        val cells = arrayOf(arrayOf(a, b, b), arrayOf(transparentColorData, a, b))
+        val scope = { _: Int, col: Int -> col < 2 }
+        val estimate = estimateAssembly(cells, recalculateColorStats(cells, scope), scope)
+        assertEquals(1, estimate.isolated)
+        assertEquals(2, estimate.boundaries)
+        assertEquals("轻松", estimate.label)
+        val empty = { _: Int, _: Int -> false }
+        assertEquals("空图", estimateAssembly(cells, recalculateColorStats(cells, empty), empty).label)
+        val full = Array(50) { Array(50) { a } }
+        val checker = Array(50) { y -> Array(50) { x -> if ((x + y) % 2 == 0) a else b } }
+        assertEquals("适中", estimateAssembly(full, recalculateColorStats(full)).label)
+        assertEquals("较难", estimateAssembly(checker, recalculateColorStats(checker)).label)
+    }
+
+    @Test
     fun ambiguousCenterJoinsItsNeighborsWithoutChangingTheInput() {
         val reps = Array(3) { Array<RgbColor?>(3) { gray(104) } }
         val grid = Array(3) { Array(3) { a } }

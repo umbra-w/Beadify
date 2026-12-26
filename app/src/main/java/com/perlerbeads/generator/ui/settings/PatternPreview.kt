@@ -2,6 +2,7 @@ package com.perlerbeads.generator.ui.settings
 
 import android.graphics.Bitmap
 import com.perlerbeads.generator.algorithm.ColorStats
+import com.perlerbeads.generator.algorithm.estimateAssembly
 import com.perlerbeads.generator.algorithm.calculatePixelGrid
 import com.perlerbeads.generator.algorithm.recalculateColorStats
 import com.perlerbeads.generator.data.SettingsStore
@@ -10,6 +11,7 @@ import com.perlerbeads.generator.model.GridData
 import com.perlerbeads.generator.model.GridShape
 import com.perlerbeads.generator.model.PaletteColor
 import com.perlerbeads.generator.model.PixelationMode
+import com.perlerbeads.generator.model.PatternEffect
 import com.perlerbeads.generator.model.TRANSPARENT_KEY
 import com.perlerbeads.generator.model.circleGeometry
 import com.perlerbeads.generator.ui.components.GridRenderer
@@ -25,13 +27,23 @@ data class PixelationDraft(
     val similarityThreshold: Int,
     val cleanupIslands: Boolean,
     val circleOffsetX: Float,
-    val circleOffsetY: Float
+    val circleOffsetY: Float,
+    val effect: PatternEffect = if (dithering) PatternEffect.DETAIL else PatternEffect.BALANCED,
+    val diffusionStrength: Int = if (dithering) 100 else 40,
+    val protectOutlines: Boolean = true,
+    val pixelMaxColors: Int = 0
 ) {
+    val colorLimit get() = if (mode == PixelationMode.PIXEL_ART) pixelMaxColors else maxColors
+
+    fun withLimit(limit: Int) = if (mode == PixelationMode.PIXEL_ART) copy(pixelMaxColors = limit)
+        else copy(maxColors = limit)
+
     companion object {
         fun from(settings: SettingsStore) = with(settings) {
             PixelationDraft(
                 granularity.coerceIn(20, 200), mode, gridShape, dithering, maxColors,
-                similarityThreshold, cleanupIslands, circleOffsetX, circleOffsetY
+                similarityThreshold, cleanupIslands, circleOffsetX, circleOffsetY,
+                effect, diffusionStrength, protectOutlines, pixelMaxColors
             )
         }
     }
@@ -40,7 +52,11 @@ data class PixelationDraft(
         settings.granularity = granularity
         settings.mode = mode
         settings.gridShape = gridShape
-        settings.dithering = mode.classicDithering && dithering
+        settings.effect = effect
+        settings.dithering = dithering
+        settings.diffusionStrength = diffusionStrength
+        settings.protectOutlines = protectOutlines
+        settings.pixelMaxColors = pixelMaxColors
         settings.maxColors = maxColors
         settings.similarityThreshold = similarityThreshold
         settings.cleanupIslands = cleanupIslands
@@ -56,6 +72,14 @@ internal data class PatternRequest(
     val draft: PixelationDraft
 ) {
     val rows = (draft.granularity.toDouble() * source.height / source.width).roundToInt().coerceAtLeast(1)
+
+    // 自动档按图纸格数分配色数，手选上限和像素画的不限色保持原意。
+    val limit: Int get() = if (draft.colorLimit >= 0) draft.colorLimit else when {
+        draft.granularity.toLong() * rows <= 900 -> 16
+        draft.granularity.toLong() * rows <= 2500 -> 24
+        draft.granularity.toLong() * rows <= 6400 -> 32
+        else -> 48
+    }
 
     fun render(previous: PatternResult? = null): PatternResult {
         require(palette.isNotEmpty()) { "请先启用可用豆色" }
@@ -80,7 +104,8 @@ internal data class PatternRequest(
         }?.grid
         val cells = existing?.cells ?: calculatePixelGrid(
             source, n, m, palette, draft.mode, palette.first(), draft.dithering,
-            draft.maxColors, draft.cleanupIslands, draft.similarityThreshold
+            limit, draft.cleanupIslands, draft.similarityThreshold,
+            draft.effect, draft.diffusionStrength, draft.protectOutlines
         )
         val keys = existing?.initialColorKeys ?: buildSet {
             for (row in cells) for (cell in row) {
@@ -99,6 +124,8 @@ internal class PatternResult(
     val circle: CircleGeometry?,
     val stats: ColorStats
 ) {
+    val estimate = estimateAssembly(grid.cells, stats, circle?.let { it::contains })
+
     /** 一格一像素，显示时用最近邻放大。与用量统计使用完全相同的格心判定。 */
     fun thumbnail(): Bitmap {
         val colors = stats.counts.keys.associateWith { GridRenderer.parseHex(it) }

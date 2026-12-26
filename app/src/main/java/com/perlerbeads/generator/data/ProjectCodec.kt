@@ -5,6 +5,7 @@ import com.perlerbeads.generator.model.CircleGeometry
 import com.perlerbeads.generator.model.GridShape
 import com.perlerbeads.generator.model.MappedPixel
 import com.perlerbeads.generator.model.PixelationMode
+import com.perlerbeads.generator.model.PatternEffect
 import com.perlerbeads.generator.model.transparentColorData
 
 /** 已保存项目的纯数据快照（无 Android 依赖，便于单测）。 */
@@ -17,7 +18,10 @@ data class SavedProject(
     val dithering: Boolean,
     val colorSystemKey: String,
     val cells: Array<Array<MappedPixel>>,
-    val brand: BeadBrand? = null
+    val brand: BeadBrand? = null,
+    val effect: PatternEffect = PatternEffect.fromStored(mode.name, null, dithering),
+    val diffusionStrength: Int = if (dithering) 100 else 40,
+    val protectOutlines: Boolean = true
 ) {
     val n: Int get() = if (cells.isEmpty()) 0 else cells[0].size
     val m: Int get() = cells.size
@@ -31,7 +35,7 @@ data class SavedProject(
  * SIZE <n> <m>
  * SHAPE SQUARE|CIRCLE
  * CIRCLE <cx> <cy> <r>          （仅圆形）
- * SETTINGS <granularity> <MODE> <dithering> <色号系统> [品牌 ID]
+ * SETTINGS <granularity> <MODE> <dithering> <色号系统> [品牌 ID] [制作效果 抖动强度 轮廓保护]
  * ROWS
  * <行0：逗号分隔，external 格为 E，其余为 key|hex>
  * ...
@@ -56,7 +60,12 @@ object ProjectCodec {
             .append(project.mode.name).append(' ')
             .append(project.dithering).append(' ')
             .append(project.colorSystemKey)
-        project.brand?.let { sb.append(' ').append(it.id) }
+        // 旧项目没有效果字段时保留原格式，带效果的新项目不改变 ROWS 部分。
+        if (project.brand != null || project.effect != PatternEffect.fromStored(project.mode.name, null, project.dithering) ||
+            project.diffusionStrength != (if (project.dithering) 100 else 40) || !project.protectOutlines) {
+            sb.append(' ').append(project.brand?.id ?: "-").append(' ').append(project.effect.name)
+                .append(' ').append(project.diffusionStrength).append(' ').append(project.protectOutlines)
+        }
         sb.append('\n')
         sb.append("ROWS\n")
         for (row in project.cells) {
@@ -79,6 +88,9 @@ object ProjectCodec {
         var granularity = 50
         var mode = PixelationMode.DOMINANT
         var dithering = false
+        var effect = PatternEffect.BALANCED
+        var strength = 40
+        var protect = true
         var colorSystemKey = "MARD"
         var brand: BeadBrand? = null
         val cellLines = ArrayList<String>()
@@ -107,12 +119,11 @@ object ProjectCodec {
                 "SETTINGS" -> {
                     val p = rest.split(" ")
                     granularity = p.getOrNull(0)?.toIntOrNull() ?: 50
-                    mode = try {
-                        PixelationMode.valueOf(p.getOrNull(1) ?: "DOMINANT")
-                    } catch (e: IllegalArgumentException) {
-                        PixelationMode.DOMINANT
-                    }
+                    mode = PixelationMode.fromStored(p.getOrNull(1))
                     dithering = p.getOrNull(2) == "true"
+                    effect = PatternEffect.fromStored(p.getOrNull(1), p.getOrNull(5), dithering)
+                    strength = p.getOrNull(6)?.toIntOrNull()?.coerceIn(10, 100) ?: if (dithering) 100 else 40
+                    protect = p.getOrNull(7) != "false"
                     colorSystemKey = p.getOrNull(3) ?: "MARD"
                     val brandId = p.getOrNull(4)
                     brand = BeadBrand.entries.firstOrNull { it.id == brandId }
@@ -137,6 +148,6 @@ object ProjectCodec {
                 }
             }
         }
-        return SavedProject(name, shape, circle, granularity, mode, dithering, colorSystemKey, cells, brand)
+        return SavedProject(name, shape, circle, granularity, mode, dithering, colorSystemKey, cells, brand, effect, strength, protect)
     }
 }
