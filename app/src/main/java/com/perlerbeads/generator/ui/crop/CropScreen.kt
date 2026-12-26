@@ -65,7 +65,7 @@ private const val MIN_RECT = 0.05f
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CropScreen(vm: AppViewModel) {
-    val bmp = vm.bitmap ?: return
+    val bmp = vm.sourceBitmap ?: vm.bitmap ?: return
 
     var rect by remember(bmp) { mutableStateOf(Rect(0.05f, 0.05f, 0.95f, 0.95f)) }
     var selectedRatio by remember { mutableStateOf(CropAspectRatio.FREE) }
@@ -307,7 +307,7 @@ fun CropScreen(vm: AppViewModel) {
                                 }
 
                                 // 新建选框太小则回滚
-                                if (mode == 3 && (rect.width < MIN_RECT || rect.height < MIN_RECT)) {
+                                if (mode == 3 && !isUsableSelection(rect, selectedRatio.ratio, imgAspect, MIN_RECT)) {
                                     rect = savedRect
                                 }
                                 // 记录本次手势供双击检测

@@ -149,7 +149,6 @@ object BoardSliceRenderer {
 
                 // 文字或勾选标记
                 val cx = left + CELL_SIZE / 2f
-                val cy = top + CELL_SIZE / 2f - (keyTextPaint.descent() + keyTextPaint.ascent()) / 2f
 
                 if (isSpotlightDimmed) {
                     // 非聚焦色号不画字，使聚焦色号极度凸显
@@ -162,6 +161,8 @@ object BoardSliceRenderer {
                     val blue = Color.blue(baseColor)
                     val luma = (0.2126f * red + 0.7152f * green + 0.0722f * blue) / 255f
                     keyTextPaint.color = if (luma > 0.5f) Color.BLACK else Color.WHITE
+                    GridRenderer.fitKey(keyTextPaint, cell.key, CELL_SIZE, CELL_SIZE * 0.44f)
+                    val cy = top + CELL_SIZE / 2f - (keyTextPaint.descent() + keyTextPaint.ascent()) / 2f
                     canvas.drawText(cell.key, cx, cy, keyTextPaint)
                 }
             }

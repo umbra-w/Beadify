@@ -16,6 +16,13 @@ object GridRenderer {
     private const val EXTERNAL_COLOR = 0xFFDCDCDC.toInt()
     private const val GRID_LINE_COLOR = 0x44FFFFFF.toInt()
 
+    /** 长色号（例如 P15179）也必须完整落在格内。 */
+    fun fitKey(paint: Paint, key: String, width: Float, maxSize: Float) {
+        paint.textSize = maxSize
+        val measured = paint.measureText(key)
+        if (measured > width * 0.9f) paint.textSize = maxSize * width * 0.9f / measured
+    }
+
     fun parseHex(hex: String): Int = try {
         Color.parseColor(if (hex.startsWith("#")) hex else "#$hex")
     } catch (e: IllegalArgumentException) {
@@ -152,6 +159,7 @@ object GridRenderer {
                         cell.colorHex.uppercase() == "#FEFEFE"
                     )
                     if (!isWhite) {
+                        fitKey(keyFill, cell.key, cellSize.toFloat(), keyTextSize)
                         val cx = left + cellSize / 2f
                         val cy = top + cellSize / 2f - (keyFill.descent() + keyFill.ascent()) / 2f
                         // 对比色文字（学网页版 getContrastColor）：亮格黑字、暗格白字，加粗无描边更锐利

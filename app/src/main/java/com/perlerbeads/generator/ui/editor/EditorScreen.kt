@@ -733,9 +733,11 @@ fun EditorScreen(vm: AppViewModel) {
                 // 导出走 VM 后台线程（渲染大图在主线程会卡顿/OOM），完成后 toast 提示
                 vm.exportPatternPng(hideWhite, mirror, attachStats, gridInterval, gridLineColorHex)
             },
-            onPdf = { pitch ->
+            onPdf = { pitch, hideWhite, mirror, attachStats, gridInterval, gridLineColorHex ->
                 showExport = false
-                vm.exportPatternPdf(pitch)
+                vm.settings.gridInterval = gridInterval
+                vm.settings.gridLineColorHex = gridLineColorHex
+                vm.exportPatternPdf(pitch, hideWhite, mirror, attachStats, gridInterval, gridLineColorHex)
             },
             onStats = {
                 showExport = false
@@ -752,7 +754,9 @@ fun EditorScreen(vm: AppViewModel) {
             onPatternCsv = {
                 showExport = false
                 val g = vm.gridData ?: return@ExportDialog
-                val uri = Exporter.savePatternCsvToDownloads(context, g, "拼豆图纸_${g.n}x${g.m}.csv")
+                val uri = Exporter.savePatternCsvToDownloads(
+                    context, g, "拼豆图纸_${g.n}x${g.m}.csv", vm.scopeFilter()
+                )
                 share(context, uri, "text/csv")
             }
         )
@@ -938,7 +942,7 @@ private fun pickReplaceSource(
 ) {
     val cell = grid.cells.getOrNull(row)?.getOrNull(col) ?: return
     if (!cell.isExternal && cell.key != TRANSPARENT_KEY) {
-        vm.activePalette.firstOrNull { it.hex.uppercase() == cell.colorHex.uppercase() }
+        vm.gridPalette.firstOrNull { it.hex.uppercase() == cell.colorHex.uppercase() }
             ?.let { vm.setSelectedPaint(it) }
     }
 }
@@ -1025,7 +1029,7 @@ private fun StatsPanel(
 ) {
     val counts = vm.stats?.counts ?: return
     val brand = vm.currentBrand
-    val fullList = vm.paletteRepository.getPaletteForBrand(brand)
+    val fullList = vm.displayPalette
     val inStockHexes = vm.inventoryStore.getInStockHexes(brand, fullList)
     val inStockPalette = fullList.filter { inStockHexes.contains(it.hex.uppercase()) }
 
@@ -1109,17 +1113,13 @@ private fun StatsPanel(
                         onClick = { vm.toggleExclude(pc.hex) },
                         modifier = Modifier.height(28.dp)
                     ) {
-                        Text(
-                            if (hexUpper in vm.excludedHexes) "恢复" else "排除",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Text("排除", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "缺料项可点击“平替”使用手头已有库存色替代；排除后就近重映射",
+                "缺料时可用“平替”选择库存色。排除后会换成近似色，可撤回。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1224,7 +1224,10 @@ private fun ExportDialog(
     initialGridLineColorHex: String,
     onDismiss: () -> Unit,
     onPattern: (hideWhite: Boolean, mirror: Boolean, attachStats: Boolean, gridInterval: Int, gridLineColorHex: String) -> Unit,
-    onPdf: (pitch: com.perlerbeads.generator.model.BeadPitch) -> Unit,
+    onPdf: (
+        pitch: com.perlerbeads.generator.model.BeadPitch, hideWhite: Boolean, mirror: Boolean,
+        attachStats: Boolean, gridInterval: Int, gridLineColorHex: String
+    ) -> Unit,
     onStats: () -> Unit,
     onList: () -> Unit,
     onPatternCsv: () -> Unit
@@ -1249,7 +1252,7 @@ private fun ExportDialog(
         onDismissRequest = onDismiss,
         title = { Text("导出") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 FilterChip(
                     selected = false,
                     onClick = { onPattern(hideWhite, mirror, attachStats, gridInterval, gridLineColorHex) },
@@ -1258,7 +1261,7 @@ private fun ExportDialog(
                 Spacer(Modifier.height(8.dp))
                 FilterChip(
                     selected = false,
-                    onClick = { onPdf(pitch) },
+                    onClick = { onPdf(pitch, hideWhite, mirror, attachStats, gridInterval, gridLineColorHex) },
                     label = { Text("图纸 PDF（1:1 打印 · ${pitch.label}）") }
                 )
                 Row(
@@ -1286,7 +1289,7 @@ private fun ExportDialog(
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = attachStats, onCheckedChange = { attachStats = it })
-                    Text("附颜色统计表（拼接在图纸下方）", style = MaterialTheme.typography.bodySmall)
+                    Text("附颜色统计表（PNG 下方或 PDF 末页）", style = MaterialTheme.typography.bodySmall)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = hideWhite, onCheckedChange = { hideWhite = it })

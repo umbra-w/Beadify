@@ -1,5 +1,6 @@
 package com.perlerbeads.generator.data
 
+import com.perlerbeads.generator.model.BeadBrand
 import com.perlerbeads.generator.model.CircleGeometry
 import com.perlerbeads.generator.model.GridData
 import com.perlerbeads.generator.model.GridShape
@@ -34,6 +35,27 @@ class ProjectCodecTest {
         assertEquals("#000000", decoded.cells[0][0].colorHex)
         assertEquals("M15", decoded.cells[0][1].key)
         assertEquals(TRANSPARENT_IS_EXTERNAL, decoded.cells[1][1].isExternal)
+    }
+
+    @Test
+    fun roundTripBrandIndependentlyOfColorSystem() {
+        for (brand in BeadBrand.entries) {
+            val project = SavedProject("品牌", GridShape.SQUARE, null, 28, PixelationMode.DOMINANT, false, "COCO", cells(), brand)
+            val decoded = ProjectCodec.decode(ProjectCodec.encode(project))!!
+            assertEquals(brand, decoded.brand)
+            assertEquals("COCO", decoded.colorSystemKey)
+        }
+    }
+
+    @Test
+    fun missingOrUnknownBrandPreservesLegacyProjectWithoutGuessing() {
+        val legacy = "PERLER_PROJECT 1\nNAME old\nSIZE 1 1\nSHAPE SQUARE\nSETTINGS 28 AVERAGE true MARD\nROWS\nP01|#FFFFFF\n"
+        for (text in listOf(legacy, legacy.replace("MARD", "MARD future_brand"))) {
+            val decoded = ProjectCodec.decode(text)!!
+            assertNull(decoded.brand)
+            assertEquals("P01", decoded.cells[0][0].key)
+            assertEquals(legacy, ProjectCodec.encode(decoded))
+        }
     }
 
     @Test

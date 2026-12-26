@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -41,6 +42,8 @@ import com.perlerbeads.generator.data.SettingsStore
 import com.perlerbeads.generator.export.ColorStatRow
 import com.perlerbeads.generator.export.Exporter
 import com.perlerbeads.generator.export.PdfExporter
+import com.perlerbeads.generator.model.BeadBrand
+import com.perlerbeads.generator.ui.settings.PixelationDraft
 import com.perlerbeads.generator.model.ColorSystem
 import com.perlerbeads.generator.model.CircleGeometry
 import com.perlerbeads.generator.model.GridData
@@ -89,6 +92,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun canGoBack(): Boolean = navManager.canGoBack
 
+    var sourceBitmap by mutableStateOf<Bitmap?>(null)
+        private set
+    var settingsDraft by mutableStateOf<PixelationDraft?>(null)
+
     var bitmap by mutableStateOf<Bitmap?>(null)
         private set
 
@@ -102,7 +109,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var gridVersion by mutableIntStateOf(0)
         private set
 
-    var excludedHexes by mutableStateOf<Set<String>>(emptySet())
+    var displayPalette by mutableStateOf<List<PaletteColor>>(emptyList())
         private set
 
     var selectedPaintColor by mutableStateOf<PaletteColor?>(null)
@@ -130,84 +137,88 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 编辑历史（撤回/重做） ----------
 
-    private val editHistory = mutableListOf<Array<Array<MappedPixel>>>()
-    private var redoStack = mutableListOf<Array<Array<MappedPixel>>>()
+    private data class Snapshot(
+        val cells: Array<Array<MappedPixel>>,
+        val brand: BeadBrand,
+        val colorSystem: ColorSystem,
+        val paint: PaletteColor?
+    )
 
-    /** 是否有操作可撤回。 */
+    private val editHistory = mutableStateListOf<Snapshot>()
+    private val redoStack = mutableStateListOf<Snapshot>()
     val canUndo: Boolean get() = editHistory.isNotEmpty()
-
-    /** 是否有操作可重做。 */
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
-    /** 保存当前网格快照到历史栈（上限 50 步）。 */
-    private fun saveSnapshot() {
-        val g = gridData ?: return
+    private fun snapshot(g: GridData) =
+        Snapshot(g.deepCopyCells(), currentBrand, settings.colorSystem, selectedPaintColor)
+
+    private fun saveSnapshot(state: Snapshot = snapshot(requireNotNull(gridData))) {
         if (editHistory.size >= 50) editHistory.removeAt(0)
-        editHistory.add(g.deepCopyCells())
-        redoStack.clear() // 新操作清空重做栈
-    }
-
-    /** 撤回一步。 */
-    fun undo() {
-        val g = gridData ?: return
-        if (editHistory.isEmpty()) return
-        redoStack.add(g.deepCopyCells())
-        g.cells = editHistory.removeAt(editHistory.lastIndex)
-        gridVersion++
-        recomputeStats()
-        toast = "已撤回"
-    }
-
-    /** 重做一步。 */
-    fun redo() {
-        val g = gridData ?: return
-        if (redoStack.isEmpty()) return
-        editHistory.add(g.deepCopyCells())
-        g.cells = redoStack.removeAt(redoStack.lastIndex)
-        gridVersion++
-        recomputeStats()
-        toast = "已重做"
-    }
-
-    /** 清空编辑历史（换图/调参时调用）。 */
-    fun clearEditHistory() {
-        editHistory.clear()
+        editHistory.add(state)
         redoStack.clear()
     }
 
-    init {
-        refreshActivePalette()
-        // 注意：不要在 init 里调用 refreshProjects() —— projects 委托声明在类体后段，
-        // init 按声明顺序执行时会因委托未初始化而 NPE；项目列表在 ProjectsScreen 进入时刷新
+    private fun restore(state: Snapshot) {
+        val g = gridData ?: return
+        if (currentBrand != state.brand || settings.colorSystem != state.colorSystem) {
+            settings.beadBrand = state.brand
+            settings.colorSystem = state.colorSystem
+            refreshActivePalette()
+        }
+        g.cells = state.cells
+        selectedPaintColor = state.paint
+        gridVersion++
+        recomputeStats()
+    }
+
+    fun undo() {
+        val g = gridData ?: return
+        if (!canUndo) return
+        redoStack.add(snapshot(g))
+        restore(editHistory.removeAt(editHistory.lastIndex))
+        toast = "已撤回"
+    }
+
+    fun redo() {
+        val g = gridData ?: return
+        if (!canRedo) return
+        editHistory.add(snapshot(g))
+        restore(redoStack.removeAt(redoStack.lastIndex))
+        toast = "已重做"
+    }
+
+    fun clearEditHistory() {
+        editHistory.clear()
+        redoStack.clear()
+        strokeStart = null
     }
 
     // ---------- 色板与品牌 ----------
 
+    private fun availableColors(brand: BeadBrand, system: ColorSystem): List<PaletteColor> {
+        val onlyStock = settings.onlyInStockGeneration
+        val stock = if (onlyStock) inventoryStore.getInStockHexes(
+            brand, paletteRepository.getPaletteForBrand(brand)
+        ) else null
+        return paletteRepository.buildActivePalette(
+            brand, settings.loadPaletteSelections(brand), system, onlyStock, stock
+        )
+    }
+
     fun refreshActivePalette() {
-        val brand = settings.beadBrand
-        currentBrand = brand
-        val fullForBrand = paletteRepository.getPaletteForBrand(brand)
-        val inStockHexes = if (settings.onlyInStockGeneration) {
-            inventoryStore.getInStockHexes(brand, fullForBrand)
-        } else {
-            null
+        currentBrand = settings.beadBrand
+        displayPalette = paletteRepository.convertPaletteToColorSystem(
+            paletteRepository.getPaletteForBrand(currentBrand), settings.colorSystem
+        )
+        activePalette = availableColors(currentBrand, settings.colorSystem)
+        fun active(c: PaletteColor?) = c?.let { old ->
+            activePalette.firstOrNull { it.hex.equals(old.hex, ignoreCase = true) }
         }
-
-        activePalette = paletteRepository
-            .buildActivePalette(
-                brand = brand,
-                selections = settings.loadPaletteSelections(brand),
-                colorSystem = settings.colorSystem,
-                onlyInStock = settings.onlyInStockGeneration,
-                inStockHexes = inStockHexes
-            )
-            .filter { it.hex.uppercase() !in excludedHexes }
-
-        // 若当前画笔色已被排除/移除，回退到第一个可用色
-        val sel = selectedPaintColor
-        if (sel != null && activePalette.none { it.hex.uppercase() == sel.hex.uppercase() }) {
-            selectedPaintColor = activePalette.firstOrNull()
-        }
+        selectedPaintColor = active(selectedPaintColor) ?: activePalette.firstOrNull()
+        textBeadColor = active(textBeadColor)
+        textBeadGradientEndColor = active(textBeadGradientEndColor)
+        textBeadOutlineColor = active(textBeadOutlineColor)
+        textBeadShadowColor = active(textBeadShadowColor)
     }
 
     fun setColorSystem(cs: ColorSystem) {
@@ -222,45 +233,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshActivePalette()
     }
 
-    /**
-     * 编辑页快速切换品牌：立即换色板并对现有图纸就近重映射。
-     */
-    fun switchBeadBrandAndRemap(brand: com.perlerbeads.generator.model.BeadBrand) {
-        if (brand == settings.beadBrand) return
-        settings.beadBrand = brand
-        currentBrand = brand
-        refreshActivePalette()
-        val g = gridData ?: return
-        saveSnapshot()
-        g.cells = remapGridToNearestPalette(g.cells, activePalette)
-        gridVersion++
-        recomputeStats()
-        selectedPaintColor = activePalette.firstOrNull()
-        toast = "已切换到 ${brand.displayName}，颜色已完成就近重映射（可撤回）"
-    }
+    fun switchBeadBrandAndRemap(brand: BeadBrand) =
+        switchPalette(brand, settings.colorSystem)
 
-    /**
-     * 编辑页快速切换色号系统：立即换色板并对现有图纸就近重映射，
-     * 无需回设置页重新生成（项目打开的图纸同样适用）。
-     */
-    fun switchColorSystemAndRemap(cs: ColorSystem) {
-        if (cs == settings.colorSystem) return
-        settings.colorSystem = cs
-        refreshActivePalette()
+    fun switchColorSystemAndRemap(cs: ColorSystem) =
+        switchPalette(currentBrand, cs)
+
+    private fun switchPalette(brand: BeadBrand, system: ColorSystem) {
         val g = gridData ?: return
+        if (brand == currentBrand && system == settings.colorSystem) return
+        val target = availableColors(brand, system)
+        if (target.isEmpty()) {
+            toast = "目标色板没有可用色，请检查色板和库存"
+            return
+        }
         saveSnapshot()
-        g.cells = remapGridToNearestPalette(g.cells, activePalette)
+        settings.beadBrand = brand
+        settings.colorSystem = system
+        refreshActivePalette()
+        g.cells = remapGridToNearestPalette(g.cells, target)
         gridVersion++
         recomputeStats()
-        selectedPaintColor = activePalette.firstOrNull()
-        toast = "已切换到 ${cs.key}，颜色已就近重映射（可撤回）"
+        selectedPaintColor = gridPalette.firstOrNull()
+        val label = if (brand == BeadBrand.MARD) system.key else brand.displayName
+        toast = "已切换到 $label（可撤回）"
     }
 
     /** 分析当前图纸的缺料情况。 */
     fun getMissingColorAnalysis(): List<com.perlerbeads.generator.algorithm.MissingColorItem> {
         val g = gridData ?: return emptyList()
         val brand = settings.beadBrand
-        val fullList = paletteRepository.getPaletteForBrand(brand)
+        val fullList = displayPalette
         val inStockHexes = inventoryStore.getInStockHexes(brand, fullList)
         val inStockPalette = fullList.filter { inStockHexes.contains(it.hex.uppercase()) }
         val lookup = fullList.associateBy { it.hex.uppercase() }
@@ -300,6 +303,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onImagePicked(context: Context, uri: Uri) {
         val bmp = decodeSampledBitmap(context, uri) ?: return
+        sourceBitmap = bmp
+        settingsDraft = null
         bitmap = bmp
         gridData = null
         stats = null
@@ -308,6 +313,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onCropDone(bmp: Bitmap) {
+        settingsDraft = null
         bitmap = bmp
         gridData = null
         stats = null
@@ -334,6 +340,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 生成 ----------
 
     fun generate() {
+        if (processing) return
         val bmp = bitmap ?: return
         refreshActivePalette()
         val palette = activePalette
@@ -341,6 +348,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast = "当前可用颜色为空，请先恢复或更换色板"
             return
         }
+        val origin = screen
+        val params = with(settings) {
+            PixelationDraft(granularity, mode, gridShape, dithering, maxColors,
+                similarityThreshold, cleanupIslands, circleOffsetX, circleOffsetY)
+        }
+        val n = params.granularity
         processing = true
         viewModelScope.launch {
             try {
@@ -348,15 +361,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val t1 = palette.firstOrNull { it.key == "T1" }
                         ?: palette.firstOrNull { it.hex.uppercase() == "#FFFFFF" }
                         ?: palette[0]
-                    val n = settings.granularity
                     val aspect = bmp.height.toDouble() / bmp.width.toDouble()
                     val m = Math.max(1, Math.round(n * aspect).toInt())
-                    // calculatePixelGrid 内部完成 下采样 + RGB距离映射（可选 FS 抖动、受控色数、相似色合并与噪点清理）
                     val initial = calculatePixelGrid(
-                        bmp, n, m, palette, settings.mode, t1, settings.dithering,
-                        maxColors = settings.maxColors,
-                        cleanupIslands = settings.cleanupIslands,
-                        similarityThreshold = settings.similarityThreshold
+                        bmp, n, m, palette, params.mode, t1, params.dithering,
+                        maxColors = params.maxColors,
+                        cleanupIslands = params.cleanupIslands,
+                        similarityThreshold = params.similarityThreshold
                     )
 
                     val initialKeys = HashSet<String>()
@@ -367,12 +378,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }
                     }
-                    GridData(n, m, initial, initialKeys, settings.gridShape)
+                    GridData(n, m, initial, initialKeys, params.gridShape)
                 }
+                if (bitmap !== bmp || screen != origin || palette != activePalette) return@launch
                 gridData = result
                 // 圆形画板：用设置的覆盖范围滑块初始化圆框；编辑页手势会实时更新它
-                circleFrame = if (settings.gridShape == GridShape.CIRCLE) {
-                    circleGeometry(result.n, result.m, settings.circleOffsetX, settings.circleOffsetY)
+                circleFrame = if (params.gridShape == GridShape.CIRCLE) {
+                    circleGeometry(result.n, result.m, params.circleOffsetX, params.circleOffsetY)
                 } else {
                     null
                 }
@@ -423,16 +435,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 编辑 ----------
 
-    // 笔画级撤销：beginStroke 存一次快照，strokePaint/strokeErase 不逐步存，
-    // endStroke 时无变化则回滚快照 —— 一笔拖动 = 一步撤回。
-
-    private var strokeActive = false
+    // 完成一次确实改动了格子的笔画时，才提交历史并清空重做栈。
+    private var strokeStart: Snapshot? = null
     private var strokeChanged = false
 
     fun beginStroke() {
-        if (strokeActive) return
-        saveSnapshot()
-        strokeActive = true
+        if (strokeStart != null) return
+        strokeStart = snapshot(gridData ?: return)
         strokeChanged = false
     }
 
@@ -440,7 +449,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val g = gridData ?: return
         if (!isEditable(g, row, col)) return
         val c = selectedPaintColor ?: return
-        if (!strokeActive) beginStroke()
+        if (strokeStart == null) beginStroke()
         val res = paintSinglePixel(g.cells, row, col, MappedPixel(c.key, c.hex, false))
         if (res.hasChange) {
             g.cells = res.grid
@@ -454,7 +463,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!isEditable(g, row, col)) return
         val cell = g.cells.getOrNull(row)?.getOrNull(col) ?: return
         if (cell.isExternal) return
-        if (!strokeActive) beginStroke()
+        if (strokeStart == null) beginStroke()
         val res = paintSinglePixel(g.cells, row, col, transparentColorData)
         if (res.hasChange) {
             g.cells = res.grid
@@ -464,29 +473,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun endStroke() {
-        if (!strokeActive) return
+        val start = strokeStart ?: return
+        strokeStart = null
         if (strokeChanged) {
+            saveSnapshot(start)
             recomputeStats()
-        } else if (editHistory.isNotEmpty()) {
-            editHistory.removeAt(editHistory.lastIndex)
         }
-        strokeActive = false
-        strokeChanged = false
     }
 
-    /** 取消进行中的笔画并回滚已涂的格子（双指接管缩放时调用，避免捏合误涂）。 */
     fun cancelStroke() {
-        if (!strokeActive) return
-        if (editHistory.isNotEmpty()) {
-            val snapshot = editHistory.removeAt(editHistory.lastIndex)
-            gridData?.let { g ->
-                g.cells = snapshot
-                gridVersion++
-                recomputeStats()
-            }
-        }
-        strokeActive = false
-        strokeChanged = false
+        val start = strokeStart ?: return
+        strokeStart = null
+        if (strokeChanged) restore(start)
     }
 
     fun floodErase(row: Int, col: Int) {
@@ -504,13 +502,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val g = gridData ?: return
         val src = selectedPaintColor ?: return
         val t = target ?: return
-        saveSnapshot()
+        if (src.hex.equals(t.hex, ignoreCase = true)) return
         val res = replaceColor(
             g.cells,
             MappedPixel(src.key, src.hex, false),
             MappedPixel(t.key, t.hex, false)
         )
         if (res.replaceCount > 0) {
+            saveSnapshot()
             g.cells = res.grid
             gridVersion++
             recomputeStats()
@@ -522,9 +521,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun autoRemoveBackground() {
         val g = gridData ?: return
-        saveSnapshot()
         val res = autoRemoveBackground(g.cells)
         if (res.removedCount > 0) {
+            saveSnapshot()
             g.cells = res.grid
             gridVersion++
             recomputeStats()
@@ -564,36 +563,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 仅排除当前图纸中的颜色，不影响下一张图或用户保存的色板。 */
     fun toggleExclude(hex: String) {
         val g = gridData ?: return
-        val normalized = hex.uppercase()
-        if (normalized in excludedHexes) {
-            // 恢复：从排除集移除并触发完整重处理
-            excludedHexes = excludedHexes - normalized
-            generate()
-        } else {
-            val otherExcluded = excludedHexes - normalized
-            val res = excludeColor(
-                g.cells,
-                normalized,
-                g.initialColorKeys,
-                paletteRepository.fullBeadPalette,
-                otherExcluded
-            )
-            if (res.success) {
-                g.cells = res.grid
-                gridVersion++
-                excludedHexes = excludedHexes + normalized
-                recomputeStats()
-            } else {
-                toast = "无法排除该颜色：图中其他可用颜色也已被排除"
-            }
+        val colors = gridPalette
+        val used = colors.map { it.hex.uppercase() }.toSet()
+        val res = excludeColor(g.cells, hex.uppercase(), used, colors, emptySet())
+        if (!res.success) {
+            toast = "图中没有可替代的颜色"
+            return
         }
-    }
-
-    fun restoreAllColors() {
-        excludedHexes = emptySet()
-        generate()
+        saveSnapshot()
+        g.cells = res.grid
+        gridVersion++
+        recomputeStats()
+        if (selectedPaintColor?.hex.equals(hex, ignoreCase = true)) {
+            selectedPaintColor = gridPalette.firstOrNull()
+        }
+        toast = "已排除该颜色（可撤回）"
     }
 
     // ---------- AI 优化 ----------
@@ -649,7 +636,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 bitmap = newBmp
                 gridData = null
                 stats = null
-                excludedHexes = emptySet()
+                sourceBitmap = newBmp
+                settingsDraft = null
                 toast = "AI 优化完成，正在重新生成图纸"
                 generate()
             }.onFailure { e ->
@@ -726,23 +714,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun enterBoardWork() {
         val g = gridData ?: return
         val scope = scopeFilter()
-        val loadedCells = settings.loadCellProgress(gridContentKey(g))
+        val key = gridContentKey(g)
         val slices = sliceBoards(g, boardSize, scope)
-
-        // 兼容迁移：若存在旧版已完成板的记录，则将这些板上的所有格子置为已完成并合并
-        val legacy = settings.loadBoardProgress(boardProgressKey(g, boardSize))
-        var mergedCells = loadedCells
-        if (legacy.isNotEmpty()) {
-            for (idx in legacy) {
-                val s = slices.getOrNull(idx)
-                if (s != null) {
-                    val validIndices = sliceValidCellIndices(g, s, scope)
-                    mergedCells = mergedCells + validIndices
-                }
-            }
-            if (mergedCells != loadedCells) {
-                settings.saveCellProgress(gridContentKey(g), mergedCells)
-            }
+        // 有逐格记录（包括已清空）时，不把旧板号重新应用到移动或放大的圆框中。
+        val mergedCells = if (settings.hasCellProgress(key)) {
+            settings.loadCellProgress(key)
+        } else {
+            val legacy = settings.loadBoardProgress(boardProgressKey(g, boardSize))
+            val migrated = legacy.mapNotNull { slices.getOrNull(it) }
+                .flatMap { sliceValidCellIndices(g, it, scope) }.toSet()
+            settings.saveCellProgress(key, migrated)
+            migrated
         }
 
         completedCells = mergedCells
@@ -777,6 +759,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleCellDone(row: Int, col: Int, slice: BoardSlice) {
         val g = gridData ?: return
         val scope = scopeFilter()
+        if (scope?.invoke(row, col) == false) return
         val next = toggleCellCompletion(g, row, col, completedCells)
         completedCells = next
         settings.saveCellProgress(gridContentKey(g), next)
@@ -854,6 +837,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var textBeadOutlineEnabled by mutableStateOf(false)
     var textBeadOutlineColor by mutableStateOf<PaletteColor?>(null)
 
+    init {
+        refreshActivePalette()
+    }
+
     // 字体缓存，避免重复从 assets 加载
     private val typefaceCache = mutableMapOf<PixelFont, Typeface>()
 
@@ -866,6 +853,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 由文字直接生成网格，成功后进入编辑器。 */
     fun generateTextBeads() {
+        if (processing) return
         val c = textBeadColor ?: activePalette.firstOrNull() ?: run {
             toast = "当前色板为空，请先在色板设置中选择颜色"
             return
@@ -913,14 +901,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             palette = activePalette
         )
 
+        val origin = screen
+        val text = textBeadText
+        val rows = textBeadRows
         processing = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
                 com.perlerbeads.generator.algorithm.TextBeads.renderTextGrid(
-                    textBeadText, textBeadRows, style, true, bg
+                    text, rows, style, true, bg
                 )
             }
             processing = false
+            if (screen != origin || activePalette != style.palette) return@launch
             if (result == null) {
                 toast = "文字无法生成有效笔画"
                 return@launch
@@ -928,7 +920,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             gridData = result
             circleFrame = null
             bitmap = null
-            excludedHexes = emptySet()
+            sourceBitmap = null
+            settingsDraft = null
             clearEditHistory()
             recomputeStats()
             selectedPaintColor = c
@@ -945,15 +938,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val grid = com.perlerbeads.generator.data.CsvCodec.importPatternCsv(
                 csvContent,
-                paletteRepository.fullBeadPalette
+                displayPalette
             )
             gridData = grid
             circleFrame = null
             bitmap = null
-            excludedHexes = emptySet()
+            sourceBitmap = null
+            settingsDraft = null
             clearEditHistory()
             recomputeStats()
-            selectedPaintColor = activePalette.firstOrNull()
+            selectedPaintColor = gridPalette.firstOrNull()
             toast = "已导入图纸：${grid.n}×${grid.m} 格"
             navigate(Screen.Editor)
         } catch (e: Exception) {
@@ -981,6 +975,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             mode = settings.mode,
             dithering = settings.dithering,
             colorSystemKey = settings.colorSystem.key,
+            brand = currentBrand,
             cells = g.cells
         )
         projectStore.save(saved)
@@ -993,15 +988,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast = "项目读取失败"
             return
         }
-        gridData = GridData(p.n, p.m, p.cells, emptySet(), p.shape)
         circleFrame = p.circle
         bitmap = null
-        excludedHexes = emptySet()
+        sourceBitmap = null
+        settingsDraft = null
         settings.granularity = p.granularity
         settings.mode = p.mode
         settings.dithering = p.dithering
         settings.colorSystem = ColorSystem.fromKey(p.colorSystemKey)
+        // 旧项目没有品牌，只有色号与 HEX 均唯一对应时才能推断。
+        val first = p.cells.firstNotNullOfOrNull { row -> row.firstOrNull { !it.isExternal } }
+        val brand = p.brand ?: first?.let { cell ->
+            BeadBrand.entries.singleOrNull { candidate ->
+                paletteRepository.convertPaletteToColorSystem(
+                    paletteRepository.getPaletteForBrand(candidate), settings.colorSystem
+                ).any { it.hex.equals(cell.colorHex, true) && it.key.substringBefore('(') == cell.key }
+            }
+        }
+        if (brand != null) settings.beadBrand = brand
         refreshActivePalette()
+        val byHex = displayPalette.associateBy { it.hex.uppercase() }
+        for (row in p.cells) for (i in row.indices) {
+            val cell = row[i]
+            val pc = byHex[cell.colorHex.uppercase()] ?: continue
+            if (!cell.isExternal && pc.key.substringBefore('(') == cell.key && pc.key != cell.key) {
+                row[i] = cell.copy(key = pc.key)
+            }
+        }
+        gridData = GridData(p.n, p.m, p.cells, emptySet(), p.shape)
         clearEditHistory()
         recomputeStats()
         selectedPaintColor = gridPalette.firstOrNull()
@@ -1060,7 +1074,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportPatternPdf(pitch: com.perlerbeads.generator.model.BeadPitch = settings.pdfBeadPitch) {
+    fun exportPatternPdf(
+        pitch: com.perlerbeads.generator.model.BeadPitch,
+        hideWhite: Boolean,
+        mirror: Boolean,
+        attachStats: Boolean,
+        gridInterval: Int,
+        gridLineColorHex: String
+    ) {
         val g = gridData ?: run { toast = "请先生成图纸"; return }
         if (exporting) return
         exporting = true
@@ -1072,8 +1093,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching {
                     val bytes = PdfExporter.buildPatternPdf(
                         g, circleFrame, statRows(), totalBeadCount, pitch,
-                        gridInterval = settings.gridInterval,
-                        gridLineColorHex = settings.gridLineColorHex
+                        gridInterval = gridInterval, gridLineColorHex = gridLineColorHex,
+                        hideWhite = hideWhite, mirror = mirror, attachStats = attachStats
                     )
                     Exporter.savePdfToDownloads(app, bytes, "拼豆图纸_${g.n}x${g.m}_${pitch.mm}mm.pdf")
                 }
@@ -1096,7 +1117,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val statsMap = stats?.counts ?: return emptyList()
             val unique = LinkedHashMap<String, PaletteColor>()
             for ((hex, _) in statsMap.entries.sortedByDescending { it.value }) {
-                val pc = activePalette.firstOrNull { it.hex.uppercase() == hex }
+                val pc = displayPalette.firstOrNull { it.hex.uppercase() == hex }
                 unique[hex] = pc ?: PaletteColor(
                     key = hex,
                     hex = hex,

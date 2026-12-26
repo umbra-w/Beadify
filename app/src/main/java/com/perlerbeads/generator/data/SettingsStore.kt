@@ -130,6 +130,9 @@ class SettingsStore(context: Context) {
         prefs.edit().putString(KEY_CELL_PROGRESS_PREFIX + key, com.perlerbeads.generator.algorithm.encodeCellIndices(completed)).apply()
     }
 
+    /** 手动清空的进度也算已有记录，不能再从旧分板进度恢复。 */
+    fun hasCellProgress(key: String): Boolean = prefs.contains(KEY_CELL_PROGRESS_PREFIX + key)
+
     /** 逐格跟做：读取已完成格子的全局平坦索引集合。 */
     fun loadCellProgress(key: String): Set<Int> =
         prefs.getString(KEY_CELL_PROGRESS_PREFIX + key, null)?.let {

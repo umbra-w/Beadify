@@ -87,4 +87,27 @@ class CropAspectRatioTest {
         val pixelAspect = (created.width * imgAspect) / created.height
         assertEquals(0.5f, pixelAspect, 0.005f)
     }
+
+    @Test
+    fun panoramaAndTallScreenshotsAllowAllFixedRatioHandles() {
+        for (imgAspect in listOf(24f, 1f / 24f, 20f, 1f / 20f)) {
+            for (targetRatio in listOf(0.5f, 1f, 2f)) {
+                val initial = computeFittedRect(Rect(0.05f, 0.05f, 0.95f, 0.95f), targetRatio, imgAspect)
+                for (mode in 2..9) for (delta in listOf(-1f, 0.01f, 1f)) {
+                    val rect = adjustRectWithAspect(initial, mode, delta, delta, targetRatio, imgAspect)
+                    assertTrue(rect.left >= -0.00001f && rect.right <= 1.00001f)
+                    assertTrue(rect.top >= -0.00001f && rect.bottom <= 1.00001f)
+                    assertTrue(rect.width > 0 && rect.height > 0)
+                    assertEquals(targetRatio, rect.width * imgAspect / rect.height, 0.001f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun newPanoramaSelectionCanBeNarrowerThanFivePercent() {
+        val rect = createNewSelectionWithAspect(Offset.Zero, Offset(0.1f, 0.9f), 1f, 24f)
+        assertTrue(isUsableSelection(rect, 1f, 24f, 0.05f))
+        assertTrue(!isUsableSelection(Rect.Zero, 1f, 24f, 0.05f))
+    }
 }

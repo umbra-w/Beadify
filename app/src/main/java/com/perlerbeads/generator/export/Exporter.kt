@@ -211,8 +211,13 @@ object Exporter {
     }
 
     /** 保存图纸 CSV 到下载目录（可供分享或在其他设备重新导入）。 */
-    fun savePatternCsvToDownloads(context: Context, grid: com.perlerbeads.generator.model.GridData, name: String): Uri {
-        val csv = com.perlerbeads.generator.data.CsvCodec.exportPatternCsv(grid)
+    fun savePatternCsvToDownloads(
+        context: Context,
+        grid: com.perlerbeads.generator.model.GridData,
+        name: String,
+        cellInScope: ((Int, Int) -> Boolean)? = null
+    ): Uri {
+        val csv = com.perlerbeads.generator.data.CsvCodec.exportPatternCsv(grid, cellInScope)
         return saveCsvToDownloads(context, csv, name)
     }
 

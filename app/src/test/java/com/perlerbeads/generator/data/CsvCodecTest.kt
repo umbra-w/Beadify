@@ -5,6 +5,7 @@ import com.perlerbeads.generator.model.GridShape
 import com.perlerbeads.generator.model.MappedPixel
 import com.perlerbeads.generator.model.PaletteColor
 import com.perlerbeads.generator.model.RgbColor
+import com.perlerbeads.generator.model.circleGeometry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -71,5 +72,47 @@ class CsvCodecTest {
     fun mismatchedColumnsRejected() {
         val badCsv = "#FF0000,#0000FF\n#FF0000"
         CsvCodec.importPatternCsv(badCsv, samplePalette)
+    }
+
+    @Test
+    fun circleExportPreservesOffsetAndOnlyCountsVisibleBeads() {
+        val red = MappedPixel("A01", "#FF0000")
+        val grid = GridData(8, 4, Array(4) { Array(8) { red } }, emptySet(), GridShape.CIRCLE)
+        val right = circleGeometry(8, 4, 1f, 0.5f)
+        val csv = CsvCodec.exportPatternCsv(grid, right::contains)
+        val restored = CsvCodec.importPatternCsv(csv, samplePalette)
+        assertEquals(8, restored.n)
+        assertEquals(4, restored.m)
+        assertEquals(12, restored.cells.sumOf { row -> row.count { !it.isExternal } })
+        assertTrue(restored.cells[1][3].isExternal)
+        assertEquals(red, restored.cells[1][7])
+        assertTrue(restored.cells[0][7].isExternal)
+        assertEquals(red, grid.cells[0][7])
+    }
+
+    @Test
+    fun bareCodesUseCurrentPaletteAndExplicitHexIsUnambiguous() {
+        val palette = listOf(
+            PaletteColor("P15179", "#305545", RgbColor(48, 85, 69)),
+            PaletteColor("ABCDEF", "#FF0000", RgbColor(255, 0, 0))
+        )
+        val row = CsvCodec.importPatternCsv("p15179,abcdef,#abcdef,123abc", palette).cells.single()
+        assertEquals(listOf("#305545", "#FF0000", "#ABCDEF", "#123ABC"), row.map { it.colorHex })
+    }
+
+    @Test
+    fun unknownCodeReportsLocationInsteadOfBecomingBlack() {
+        val error = runCatching {
+            CsvCodec.importPatternCsv("A01,A02\nA02,P15179", samplePalette)
+        }.exceptionOrNull()
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("第 2 行第 2 列"))
+        assertTrue(error?.message.orEmpty().contains("P15179"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun ambiguousPaletteCodeRequiresExplicitHex() {
+        val palette = samplePalette.map { it.copy(key = "S4") }
+        CsvCodec.importPatternCsv("S4", palette)
     }
 }

@@ -30,6 +30,17 @@ object ColorSystemMapping {
             }
             result[hex] = map
         }
+        // 同一店家的重复色号（如漫漫 S4）附原始 MARD 编号，避免连通擦除、限色和分板串色。
+        for (system in ColorSystem.entries) {
+            val counts = result.values.mapNotNull { it[system] }.groupingBy { it }.eachCount()
+            for (entry in result.entries) {
+                val key = entry.value[system] ?: continue
+                if (counts.getValue(key) > 1) {
+                    val suffix = entry.value[ColorSystem.MARD] ?: entry.key
+                    entry.setValue(entry.value + (system to "$key($suffix)"))
+                }
+            }
+        }
         cache = result
         return result
     }

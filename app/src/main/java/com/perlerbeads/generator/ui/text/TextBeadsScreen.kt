@@ -258,6 +258,7 @@ fun TextBeadsScreen(vm: AppViewModel) {
             // ===== 生成按钮 =====
             Spacer(Modifier.height(28.dp))
             Button(
+                enabled = !vm.processing,
                 onClick = { vm.generateTextBeads() },
                 modifier = Modifier
                     .fillMaxWidth()

@@ -1,7 +1,7 @@
 package com.perlerbeads.generator.data
 
+import com.perlerbeads.generator.model.BeadBrand
 import com.perlerbeads.generator.model.CircleGeometry
-import com.perlerbeads.generator.model.GridData
 import com.perlerbeads.generator.model.GridShape
 import com.perlerbeads.generator.model.MappedPixel
 import com.perlerbeads.generator.model.PixelationMode
@@ -16,7 +16,8 @@ data class SavedProject(
     val mode: PixelationMode,
     val dithering: Boolean,
     val colorSystemKey: String,
-    val cells: Array<Array<MappedPixel>>
+    val cells: Array<Array<MappedPixel>>,
+    val brand: BeadBrand? = null
 ) {
     val n: Int get() = if (cells.isEmpty()) 0 else cells[0].size
     val m: Int get() = cells.size
@@ -30,7 +31,7 @@ data class SavedProject(
  * SIZE <n> <m>
  * SHAPE SQUARE|CIRCLE
  * CIRCLE <cx> <cy> <r>          （仅圆形）
- * SETTINGS <granularity> <MODE> <dithering> <色号系统>
+ * SETTINGS <granularity> <MODE> <dithering> <色号系统> [品牌 ID]
  * ROWS
  * <行0：逗号分隔，external 格为 E，其余为 key|hex>
  * ...
@@ -54,7 +55,9 @@ object ProjectCodec {
         sb.append("SETTINGS ").append(project.granularity).append(' ')
             .append(project.mode.name).append(' ')
             .append(project.dithering).append(' ')
-            .append(project.colorSystemKey).append('\n')
+            .append(project.colorSystemKey)
+        project.brand?.let { sb.append(' ').append(it.id) }
+        sb.append('\n')
         sb.append("ROWS\n")
         for (row in project.cells) {
             sb.append(
@@ -77,6 +80,7 @@ object ProjectCodec {
         var mode = PixelationMode.DOMINANT
         var dithering = false
         var colorSystemKey = "MARD"
+        var brand: BeadBrand? = null
         val cellLines = ArrayList<String>()
 
         for (raw in lines.drop(1)) {
@@ -110,6 +114,8 @@ object ProjectCodec {
                     }
                     dithering = p.getOrNull(2) == "true"
                     colorSystemKey = p.getOrNull(3) ?: "MARD"
+                    val brandId = p.getOrNull(4)
+                    brand = BeadBrand.entries.firstOrNull { it.id == brandId }
                 }
                 "ROWS" -> Unit
                 else -> if (tag.isNotEmpty() && cellLines.size < m) cellLines.add(line)
@@ -131,6 +137,6 @@ object ProjectCodec {
                 }
             }
         }
-        return SavedProject(name, shape, circle, granularity, mode, dithering, colorSystemKey, cells)
+        return SavedProject(name, shape, circle, granularity, mode, dithering, colorSystemKey, cells, brand)
     }
 }

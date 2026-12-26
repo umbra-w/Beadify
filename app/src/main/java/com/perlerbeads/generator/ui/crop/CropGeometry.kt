@@ -58,6 +58,17 @@ fun computeFittedRect(oldRect: Rect, targetRatio: Float?, imgAspect: Float): Rec
     return Rect(l.coerceIn(0f, 1f), t.coerceIn(0f, 1f), r.coerceIn(0f, 1f), b.coerceIn(0f, 1f))
 }
 
+// 超宽或超高的图无法同时满足两个方向的最小占比时，按可用宽度计算。
+private fun minimumWidth(normRatio: Float, minRect: Float): Float {
+    val preferred = max(minRect, minRect * normRatio)
+    val available = min(1f, normRatio)
+    return if (preferred <= available) preferred else minRect * available
+}
+
+internal fun isUsableSelection(rect: Rect, targetRatio: Float?, imgAspect: Float, minRect: Float): Boolean =
+    if (targetRatio == null) rect.width >= minRect && rect.height >= minRect
+    else rect.width >= minimumWidth(targetRatio / imgAspect, minRect)
+
 /**
  * 拖动调整选框时的几何约束计算。
  * 支持自由比例与固定比例两种模式，保证边界始终位于 [0..1, 0..1]，且固定比例下绝对不变形。
@@ -104,39 +115,42 @@ fun adjustRectWithAspect(
     val normRatio = targetRatio / imgAspect
     val w = rect.width
     val h = rect.height
-    val minW = max(minRect, minRect * normRatio)
+    val minW = minimumWidth(normRatio, minRect)
+    val minH = minW / normRatio
+    // 当手柄的固定端靠近边界时，剩余空间优先于最小尺寸。
+    fun Float.fit(minimum: Float, available: Float) = coerceIn(min(minimum, available), available)
 
     return when (mode) {
         2 -> { // 左上角，锚点为右下角 (right, bottom)
             val newW = if (abs(dxn) > abs(dyn * normRatio)) w - dxn else (h - dyn) * normRatio
             val maxW = minOf(rect.right, rect.bottom * normRatio)
-            val finalW = newW.coerceIn(minW, max(minW, maxW))
+            val finalW = newW.fit(minW, maxW)
             val finalH = finalW / normRatio
             Rect(rect.right - finalW, rect.bottom - finalH, rect.right, rect.bottom)
         }
         3 -> { // 右上角，锚点为左下角 (left, bottom)
             val newW = if (abs(dxn) > abs(dyn * normRatio)) w + dxn else (h - dyn) * normRatio
             val maxW = minOf(1f - rect.left, rect.bottom * normRatio)
-            val finalW = newW.coerceIn(minW, max(minW, maxW))
+            val finalW = newW.fit(minW, maxW)
             val finalH = finalW / normRatio
             Rect(rect.left, rect.bottom - finalH, rect.left + finalW, rect.bottom)
         }
         4 -> { // 左下角，锚点为右上角 (right, top)
             val newW = if (abs(dxn) > abs(dyn * normRatio)) w - dxn else (h + dyn) * normRatio
             val maxW = minOf(rect.right, (1f - rect.top) * normRatio)
-            val finalW = newW.coerceIn(minW, max(minW, maxW))
+            val finalW = newW.fit(minW, maxW)
             val finalH = finalW / normRatio
             Rect(rect.right - finalW, rect.top, rect.right, rect.top + finalH)
         }
         5 -> { // 右下角，锚点为左上角 (left, top)
             val newW = if (abs(dxn) > abs(dyn * normRatio)) w + dxn else (h + dyn) * normRatio
             val maxW = minOf(1f - rect.left, (1f - rect.top) * normRatio)
-            val finalW = newW.coerceIn(minW, max(minW, maxW))
+            val finalW = newW.fit(minW, maxW)
             val finalH = finalW / normRatio
             Rect(rect.left, rect.top, rect.left + finalW, rect.top + finalH)
         }
         6 -> { // 上边拖动，锚点为 bottom，水平居中缩放
-            val newH = (h - dyn).coerceIn(minW / normRatio, rect.bottom)
+            val newH = (h - dyn).fit(minH, rect.bottom)
             val finalW = minOf(1f, newH * normRatio)
             val finalH = finalW / normRatio
             val cx = rect.center.x
@@ -147,7 +161,7 @@ fun adjustRectWithAspect(
             Rect(l, rect.bottom - finalH, r, rect.bottom)
         }
         7 -> { // 下边拖动，锚点为 top，水平居中缩放
-            val newH = (h + dyn).coerceIn(minW / normRatio, 1f - rect.top)
+            val newH = (h + dyn).fit(minH, 1f - rect.top)
             val finalW = minOf(1f, newH * normRatio)
             val finalH = finalW / normRatio
             val cx = rect.center.x
@@ -158,7 +172,7 @@ fun adjustRectWithAspect(
             Rect(l, rect.top, r, rect.top + finalH)
         }
         8 -> { // 左边拖动，锚点为 right，垂直居中缩放
-            val newW = (w - dxn).coerceIn(minW, rect.right)
+            val newW = (w - dxn).fit(minW, rect.right)
             val finalH = minOf(1f, newW / normRatio)
             val finalW = finalH * normRatio
             val cy = rect.center.y
@@ -169,7 +183,7 @@ fun adjustRectWithAspect(
             Rect(rect.right - finalW, t, rect.right, b)
         }
         9 -> { // 右边拖动，锚点为 left，垂直居中缩放
-            val newW = (w + dxn).coerceIn(minW, 1f - rect.left)
+            val newW = (w + dxn).fit(minW, 1f - rect.left)
             val finalH = minOf(1f, newW / normRatio)
             val finalW = finalH * normRatio
             val cy = rect.center.y

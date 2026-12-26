@@ -1,6 +1,5 @@
 package com.perlerbeads.generator.export
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -18,7 +17,7 @@ import kotlin.math.floor
 
 /**
  * 图纸 PDF 导出：A4 竖版、1:1 实物比例（支持 2.6mm 迷你豆 / 5.0mm 标准豆）、自动分页，
- * 每页页脚带 10mm 校准刻度线（打印后实测核对缩放），末页为颜色统计表。
+ * 每页页脚带 10mm 校准刻度线（打印后实测核对缩放），可在末尾附颜色统计表。
  */
 object PdfExporter {
 
@@ -48,16 +47,24 @@ object PdfExporter {
         totalCount: Int,
         pitch: BeadPitch = BeadPitch.MINI_2_6,
         gridInterval: Int = 10,
-        gridLineColorHex: String = "#555555"
+        gridLineColorHex: String = "#555555",
+        hideWhite: Boolean = true,
+        mirror: Boolean = false,
+        attachStats: Boolean = true
     ): ByteArray {
         val cellPt = pitch.cellPt
         val (colsPerPage, rowsPerPage) = pageCapacity(pitch)
         val tiles = planPdfTiles(grid.n, grid.m, colsPerPage, rowsPerPage)
         val doc = PdfDocument()
 
-        val scope: ((Int, Int) -> Boolean)? = circle?.let { geo -> { r: Int, c: Int -> geo.contains(r, c) } }
+        val rowsPerStatsPage = 46
+        val statPages = if (attachStats) ceil(stats.size / rowsPerStatsPage.toDouble()).toInt().coerceAtLeast(1) else 0
+        val totalPages = tiles.size + statPages
         val pageInfoDrawn = "${grid.n}×${grid.m}"
-        val gridLineColor = GridRenderer.parseHex(gridLineColorHex)
+        val guide = Paint().apply {
+            color = GridRenderer.parseHex(gridLineColorHex)
+            strokeWidth = cellPt * 0.1f
+        }
 
         tiles.forEach { tile ->
             val pageInfo = PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, tile.index + 1).create()
@@ -67,9 +74,10 @@ object PdfExporter {
             val subCells = Array(tile.rows) { r ->
                 Array(tile.cols) { c ->
                     val gr = tile.rowStart + r
-                    val gc = tile.colStart + c
-                    val cell = grid.cells[gr][gc]
-                    if (scope != null && !scope(gr, gc)) transparentColorData else cell
+                    // 先按整张图镜像，再取当前页。用原坐标判断圆形取景，色号文字始终正向。
+                    val dstCol = tile.colStart + c
+                    val gc = if (mirror) grid.n - 1 - dstCol else dstCol
+                    if (circle != null && !circle.contains(gr, gc)) transparentColorData else grid.cells[gr][gc]
                 }
             }
             val subGrid = GridData(tile.cols, tile.rows, subCells, emptySet(), GridShape.SQUARE)
@@ -82,14 +90,12 @@ object PdfExporter {
                 cellSize = renderCellPx,
                 showBorders = true,
                 showKeys = true,
-                hideWhiteKeys = true,
-                mirror = false,
+                hideWhiteKeys = hideWhite,
                 externalColor = Color.WHITE,
-                gridInterval = gridInterval,
-                gridLineColor = gridLineColor
+                gridInterval = 0
             )
 
-            val title = "拼豆图纸 $pageInfoDrawn [${pitch.label} 1:1 实物比例]  第 ${tile.index + 1}/${tiles.size} 页" +
+            val title = "拼豆图纸 $pageInfoDrawn [${pitch.label} 1:1 实物比例]  第 ${tile.index + 1}/$totalPages 页" +
                 "（第 ${tile.colStart + 1}-${tile.colStart + tile.cols} 列，第 ${tile.rowStart + 1}-${tile.rowStart + tile.rows} 行）"
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 9f }
             canvas.drawText(title, MARGIN, MARGIN + 10f, textPaint)
@@ -103,17 +109,27 @@ object PdfExporter {
             canvas.drawBitmap(tileBmp, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
             tileBmp.recycle()
 
+            // 辅助线按全图计数。标准豆每页 36 列，下一页首条 5 格线应在第 40 列后。
+            if (gridInterval > 0) {
+                for (c in 0..tile.cols) {
+                    if ((tile.colStart + c) % gridInterval != 0) continue
+                    val x = dst.left + c * cellPt
+                    canvas.drawLine(x, dst.top, x, dst.bottom, guide)
+                }
+                for (r in 0..tile.rows) {
+                    if ((tile.rowStart + r) % gridInterval != 0) continue
+                    val y = dst.top + r * cellPt
+                    canvas.drawLine(dst.left, y, dst.right, y, guide)
+                }
+            }
             val border = Paint().apply { color = Color.GRAY; style = Paint.Style.STROKE; strokeWidth = 0.5f }
             canvas.drawRect(dst, border)
 
-            drawFooter(canvas, tile.index + 1, tiles.size)
+            drawFooter(canvas, tile.index + 1, totalPages)
             doc.finishPage(page)
         }
 
         // ---------- 统计页 ----------
-        val rowsPerStatsPage = 46
-        val statPages = ceil(stats.size / rowsPerStatsPage.toDouble()).toInt().coerceAtLeast(1)
-        val totalPages = tiles.size + statPages
         for (sp in 0 until statPages) {
             val pageInfo = PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, tiles.size + sp + 1).create()
             val page = doc.startPage(pageInfo)

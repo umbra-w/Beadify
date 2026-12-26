@@ -107,19 +107,9 @@ class PaletteRepository(context: Context) {
         inStockHexes: Set<String>? = null
     ): List<PaletteColor> {
         val fullList = getPaletteForBrand(brand)
-        var filtered = fullList.filter { pc ->
-            selections?.get(pc.hex.uppercase()) ?: true
-        }
-
-        if (onlyInStock && inStockHexes != null && inStockHexes.isNotEmpty()) {
-            val stockFiltered = filtered.filter { inStockHexes.contains(it.hex.uppercase()) }
-            if (stockFiltered.isNotEmpty()) {
-                filtered = stockFiltered
-            }
-        }
-
-        if (filtered.isEmpty()) {
-            filtered = fullList
+        val filtered = fullList.filter { pc ->
+            val hex = pc.hex.uppercase()
+            selections?.get(hex) != false && (!onlyInStock || inStockHexes?.contains(hex) == true)
         }
 
         return convertPaletteToColorSystem(filtered, colorSystem)

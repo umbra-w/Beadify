@@ -30,3 +30,54 @@ adb -s emulator-5580 shell am instrument -w -e class 'com.perlerbeads.generator.
 - 64×48 合成渐变用写实模式，关闭自动清理。实际使用色数从 13 种增至 16 种，Oklab 距离乘 100 后的均方根由 6.1512 降至 5.5715。渐变及指标见 `app/src/test/java/com/perlerbeads/generator/algorithm/PatternQualityTest.kt:107`。
 - 28×28 合成图含 25 对近色杂点和 2 个深色点。原版保留 25 对杂点、去掉两个深色点。新版去掉全部近色杂点，保留两个深色点。相应回归用例见 `PatternQualityTest.kt:87`。
 - 透明底和白底单像素直线均通过 20 倍缩小测试，见 `PatternQualityTest.kt:63`。斜向轮廓在四邻域下也会被计为孤岛，因此不能单凭四邻域孤岛数判定去噪效果。
+
+## 参数和工作流修复
+
+2026-12-26 · DONE · 基线 `514d077`。独立复评无未决 P0/P1。下列实现路径相对 `app/src/main/java/com/perlerbeads/generator/`。
+
+- `ui/settings/SettingsScreen.kt:104,192,361` 支持逐格调宽，保存进入豆仓前的草稿，照片合并提示改为从 0 或 5 开始。`ui/crop/CropScreen.kt:68` 返回时使用原图，`ui/crop/CropGeometry.kt:78` 修复全景图拖动异常。
+- `data/PaletteRepository.kt:110` 保留色板与库存的空交集。`ui/editor/AppViewModel.kt:208,242,383` 刷新文字颜色，拒绝切到空色板，丢弃计算期间已失效的结果。`data/ColorSystemMapping.kt:39` 对重号附上 MARD 编号，漫漫的 S4 可分别显示为 S4(R18) 和 S4(R24)。
+- `ui/editor/AppViewModel.kt:174,567,968,986` 将品牌、色号和画笔纳入编辑历史，排除操作只改当前图纸。新项目保存品牌。旧项目根据首个有效格的色号和 HEX 尝试匹配，无法唯一识别时沿用当前品牌。
+- `ui/editor/AppViewModel.kt:720,937,1077` 避免再次套用旧板进度，按当前品牌解析 CSV，传递 PDF 导出选项。`data/CsvCodec.kt:20,85` 保留圆框位置，框外标为透明，未知色号报告行列。`export/PdfExporter.kt:79` 按整图镜像后分页。`ui/components/GridRenderer.kt:20` 根据格宽缩放长色号。
+
+### 测试结果
+
+```powershell
+.\gradlew.bat --offline testDebugUnitTest assembleDebug assembleDebugAndroidTest
+adb -s emulator-5580 install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb -s emulator-5580 install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s emulator-5580 shell am instrument -w com.perlerbeads.generator.test/androidx.test.runner.AndroidJUnitRunner
+.\gradlew.bat --offline assembleRelease
+& "$env:ANDROID_HOME/build-tools/35.0.0/apksigner.bat" verify --verbose app/build/outputs/apk/release/app-release.apk
+```
+
+Gradle 输出 `BUILD SUCCESSFUL`，175 项单元测试通过，无跳过。Android 35 x86_64 模拟器输出 `OK (28 tests)`，签名校验输出 `Verifies`。模拟器运行 Debug 构建，未在实体手机上验证。首次给旧 APK 运行 7 项新增流程用例，输出 `Tests run: 7, Failures: 7`。修复后这 7 项通过，随后增加旧图纸、空品牌和生成中更换色板用例。
+
+- `app/src/androidTest/java/com/perlerbeads/generator/PatternWorkflowTest.kt:44,56,79,89,112,130,159,196,216` 覆盖库存、撤回、导入、重开、重号、圆形进度和文字生成。文字实测 4 种字体 × 3 种配色 × 4 个字号，含透明、填白、描边和阴影组合。
+- `app/src/androidTest/java/com/perlerbeads/generator/PdfOptionsTest.kt:24` 通过 Android PdfRenderer 检查分页镜像、白色号、辅助线和不附统计表。`app/src/test/java/com/perlerbeads/generator/ui/crop/CropAspectRatioTest.kt:92` 覆盖 288 组固定比例拖动。
+- 同日模拟器界面复验，选中 28 格、真实、16 色、自动清理和圆形，进入豆仓再返回，参数均保留。加一格生成 29×29 圆板，共 665 粒。
+
+### 算法对照
+
+[六种结果对照图](benchmarks/algorithm-trial.png) · [30 组指标](benchmarks/algorithm-trial.csv) · [2,888 组参数结果](benchmarks/parameter-sweep.csv)
+
+在桌面 JVM 上使用应用的 Kotlin 生成器，Bitmap 由等价的 ARGB 读取接口提供。对本机 scikit-image 的 astronaut、chelsea、coffee 照片与仓库两幅插画运行 2,600 组 MARD 设置，涵盖卡通和真实、抖动及清理开关、五档限色、0 到 60 的全部 13 档合并阈值。另用风景插画跑 6 款色板 × 6 种宽度 × 2 种模式 × 2 档抖动 × 2 档清理，288 组。尺寸、颜色归属与色数上限检查通过。
+
+`benchmarks/parameter-sweep.csv:159,183,679,703,1199,1223` 对比真实模式、16 色、开启清理、关闭抖动。合并阈值从 0 提到 15 时，三张照片的用色分别从 16 种减少到 5、3、5 种。
+
+六种方法均用 MARD、宽 50 格、上限 16 色、合并关闭。照片用真实模式，插画用卡通模式。候选方法仅在实验中使用，未接入应用。对照的是以下实现思路在 Beadify 采样和 Oklab 匹配下的表现。
+
+- [PinDou 保边抖动](https://github.com/better12138/PinDou/blob/2f04f1275ee593bee2aceef72a1a97d75d4b5705/src/imageToBeads.ts#L666-L749)采用蛇形扩散。实验将源色边缘和跨色阈值设为 8 和 13，扩散强度为 0.4，单通道限幅为 12。
+- [smart-downscaler 邻域优化](https://github.com/pixagram-blockchain/smart-downscaler/blob/2a1a4339e85cba4b39e888b8a3ed53de5f36b91e/src/pipeline/refine.rs#L135-L315)使用近色邻格的一致性。实验最多迭代 3 轮，源色差 4 到 10 线性衰减，候选色差比最近色最多增加 3。
+- [bead-core 高频限色](https://github.com/whr810012/bead-core/blob/5b2431786e662c83313e26c9cd827979438e37ef/src/remap/limitColors.ts#L42-L63)先对全色板匹配，保留使用最多的 16 色，再重映射其余豆色。
+
+`benchmarks/algorithm-trial.csv:2–19` 的三张照片合计 5,800 格。色差为相对每格采样代表色的 Oklab 向量均方根乘 100，按格数合并。邻域指标先分别求 3×3 有效区域的平均向量。周围八格都没有同色豆时计一个孤点，可能包括眼睛或高光。
+
+| 方法 | 单格色差 | 邻域色差 | 孤点 |
+|---|---:|---:|---:|
+| 直接匹配 | 4.03 | 2.51 | 582 格 |
+| 自动清理 | 4.52 | 2.65 | 287 格 |
+| 常规抖动 | 5.90 | 3.19 | 629 格 |
+| 保边抖动 | 4.07 | 2.44 | 625 格 |
+| 邻域优化 | 4.09 | 2.62 | 415 格 |
+| 高频限色 | 4.75 | 2.90 | 567 格 |

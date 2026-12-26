@@ -46,6 +46,16 @@ class MainActivity : ComponentActivity() {
                         vm.goBack()
                     }
 
+                    // 编辑器有自己的 Snackbar，导入或生成失败时用户还在来源页。
+                    if (vm.screen != Screen.Editor) {
+                        vm.toast?.let { message ->
+                            androidx.compose.runtime.LaunchedEffect(message) {
+                                android.widget.Toast.makeText(this@MainActivity, message, android.widget.Toast.LENGTH_LONG).show()
+                                vm.consumeToast()
+                            }
+                        }
+                    }
+
                     when (vm.screen) {
                         Screen.Home -> HomeScreen(vm)
                         Screen.Crop -> CropScreen(vm)
