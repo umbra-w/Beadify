@@ -1,6 +1,7 @@
 package com.perlerbeads.generator.ui.home
 
-import android.content.Context
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,14 +54,12 @@ fun HomeScreen(vm: AppViewModel) {
     val csvLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
-        if (uri != null) {
-            val text = context.contentResolver.openInputStream(uri)?.use {
-                it.bufferedReader(Charsets.UTF_8).readText()
-            }
-            if (!text.isNullOrBlank()) {
-                vm.importPatternCsv(text)
-            }
-        }
+        if (uri != null) vm.importPatternUri(context, uri)
+    }
+    val photo = File(context.filesDir, "camera-capture.jpg")
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        if (taken) vm.onImagePicked(context, android.net.Uri.fromFile(photo))
+        photo.delete()
     }
 
     Column(
@@ -117,9 +116,17 @@ fun HomeScreen(vm: AppViewModel) {
                     tint = MaterialTheme.colorScheme.onPrimaryContainer
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("导入图片或拍照", style = MaterialTheme.typography.titleLarge)
+                Text("导入图片", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
                 Text("JPG / PNG", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    try {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
+                        camera.launch(uri)
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(context, "无法启动相机，请从相册导入", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("拍照") }
             }
         }
 

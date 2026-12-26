@@ -6,6 +6,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FloodFillTest {
+    @Test
+    fun usesActualOutlineAndCannotCrossOutsideIt() {
+        val outside = MappedPixel("A", "#222222")
+        val inside = MappedPixel("B", "#EEEEEE")
+        val scope = com.perlerbeads.generator.model.CircleGeometry(4.5f, 3.5f, 2f)
+        val grid = Array(8) { r -> Array(10) { c -> if (scope.contains(r, c)) inside else outside } }
+        grid[3][4] = outside
+        val result = autoRemoveBackground(grid, scope::contains)
+        assertEquals(12, result.removedCount)
+        assertEquals(outside, result.grid[3][4])
+        assertEquals(outside, result.grid[3][7])
+        assertEquals(0, autoRemoveBackground(result.grid, scope::contains).removedCount)
+        assertEquals(0, autoRemoveBackground(grid) { _, _ -> false }.removedCount)
+    }
+
+    @Test
+    fun matchesFiftyCellCircleAndPreservesHiddenCorners() {
+        val bg = MappedPixel("T01", "#FFFFFF")
+        val grid = Array(50) { Array(50) { bg } }
+        val frame = com.perlerbeads.generator.model.CircleGeometry(25f, 25f, 25f)
+        val result = autoRemoveBackground(grid, frame::contains)
+        assertEquals(1976, result.removedCount)
+        assertEquals(524, result.grid.sumOf { row -> row.count { !it.isExternal } })
+        assertTrue(grid.all { row -> row.all { it == bg } })
+    }
+
 
     @Test
     fun removesConnectedBackgroundFromBorder() {

@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.perlerbeads.generator.model.BeadBrand
 import com.perlerbeads.generator.model.RgbColor
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -99,6 +100,7 @@ import androidx.compose.ui.unit.dp
 import com.perlerbeads.generator.export.ColorStatRow
 import com.perlerbeads.generator.export.Exporter
 import com.perlerbeads.generator.export.PdfExporter
+import com.perlerbeads.generator.model.CircleGeometry
 import com.perlerbeads.generator.model.ColorSystem
 import com.perlerbeads.generator.model.GridShape
 import com.perlerbeads.generator.model.PaletteColor
@@ -126,10 +128,14 @@ fun EditorScreen(vm: AppViewModel) {
     var showExport by remember { mutableStateOf(false) }
     var showAiConfig by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var confirmLeave by remember { mutableStateOf(false) }
+    var leaveAfterSave by remember { mutableStateOf(false) }
+    fun requestBack() {
+        if (vm.hasUnsavedChanges()) confirmLeave = true else vm.leaveEditor()
+    }
+    BackHandler { requestBack() }
     var showPaletteSwitch by remember { mutableStateOf(false) }
     var selectedMissingItem by remember { mutableStateOf<com.perlerbeads.generator.algorithm.MissingColorItem?>(null) }
-    var zoom by remember(grid) { mutableFloatStateOf(1f) }
-    var offset by remember(grid) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     // hex → Compose Color 缓存（普通 HashMap，绘制期写入安全）
     val colorCache = remember(grid) { HashMap<String, Color>() }
@@ -144,7 +150,7 @@ fun EditorScreen(vm: AppViewModel) {
     val ch = containerSize.height.toFloat()
     val isCircle = grid.shape == GridShape.CIRCLE
     val marginPx = with(LocalDensity.current) { 12.dp.toPx() }
-    val fitR = if (isCircle && containerSize != IntSize.Zero) min(cw, ch) / 2f - marginPx else 0f
+    val fitR = if (isCircle && containerSize != IntSize.Zero) (min(cw, ch) / 2f - marginPx).coerceAtLeast(0f) else 0f
     val frameCx = cw / 2f
     val frameCy = ch / 2f
     // zoom=1 时每格像素：初始圆区域（min(n,m) 格）恰好等于适配圆框直径
@@ -153,11 +159,16 @@ fun EditorScreen(vm: AppViewModel) {
         isCircle -> 2f * fitR / min(grid.n, grid.m)
         else -> min(cw / grid.n, ch / grid.m)
     }
-    // 圆框半径可拖拽调整：从已保存的圆框半径重建，未保存过则适配容器
-    var frameR by remember(grid, containerSize) {
-        mutableFloatStateOf(
-            if (isCircle && fitR > 0f) (anchor.radius * baseCell).coerceIn(0.2f * fitR, fitR) else 0f
-        )
+    // 统计面板或窗口改变尺寸后，根据格子坐标恢复同一片区域。
+    val viewport = if (isCircle) containerSize else IntSize.Zero
+    val frame = remember(grid, viewport) { vm.circleFrame ?: anchor }
+    fun radiusFor(geo: CircleGeometry) = (geo.radius * baseCell).coerceIn(0.2f * fitR, fitR)
+    fun zoomFor(geo: CircleGeometry) = if (fitR > 0f && geo.radius > 0f)
+        radiusFor(geo) / (geo.radius * baseCell) else 1f
+    var frameR by remember(grid, viewport) { mutableFloatStateOf(radiusFor(frame)) }
+    var zoom by remember(grid, viewport) { mutableFloatStateOf(zoomFor(frame)) }
+    var offset by remember(grid, viewport) {
+        mutableStateOf(Offset(anchor.centerX - frame.centerX, anchor.centerY - frame.centerY) * (baseCell * zoom))
     }
     // 圆环拖拽把手的判定带宽（圆环中线 ± 24dp）
     val resizeTolPx = with(LocalDensity.current) { 24.dp.toPx() }
@@ -209,9 +220,9 @@ fun EditorScreen(vm: AppViewModel) {
     /** 把当前变换对应的圆框几何写回 ViewModel（统计/编辑/导出随之更新）。 */
     fun pushCircleFrame() {
         if (!isCircle) return
-        val clamped = clampOffset(offset)
+        offset = clampOffset(offset)
         vm.updateCircleFrame(
-            derivedCircleGeometry(anchor, zoom, clamped.x, clamped.y, frameR, baseCell)
+            derivedCircleGeometry(anchor, zoom, offset.x, offset.y, frameR, baseCell)
         )
     }
 
@@ -227,20 +238,20 @@ fun EditorScreen(vm: AppViewModel) {
                     Text("图纸 ${grid.n}×${grid.m}", style = MaterialTheme.typography.titleSmall)
                 },
                 navigationIcon = {
-                    TextButton(onClick = { vm.goBack() }) { Text("返回") }
+                    TextButton(onClick = { requestBack() }) { Text("返回") }
                 },
                 actions = {
                     IconButton(onClick = { vm.enterBoardWork() }) {
                         Icon(Icons.Filled.Dashboard, contentDescription = "分板跟做")
                     }
-                    IconButton(onClick = { showSaveDialog = true }) {
+                    IconButton(onClick = { leaveAfterSave = false; showSaveDialog = true }) {
                         Icon(Icons.Filled.Save, contentDescription = "保存项目")
                     }
                     IconButton(onClick = {
-                        zoom = 1f
+                        zoom = zoomFor(anchor)
                         offset = Offset.Zero
                         if (grid.shape == GridShape.CIRCLE) {
-                            frameR = (anchor.radius * baseCell).coerceIn(0.2f * fitR, fitR)
+                            frameR = radiusFor(anchor)
                             vm.updateCircleFrame(anchor)
                         }
                     }) {
@@ -263,7 +274,7 @@ fun EditorScreen(vm: AppViewModel) {
                     .background(Color(0xFF2A2A2E))
                     .onSizeChanged { containerSize = it }
             ) {
-                if (containerSize != IntSize.Zero) {
+                if (baseCell > 0f && containerSize != IntSize.Zero) {
                     // 兜底缩放路径：transformable 在同节点上（旧编辑页已验证可用的配方）。
                     // 主手势处理器在 Main pass 优先消费事件；只有主处理器未消费时它才会接管，
                     // 用于在主处理器双指路径失效的设备上保底缩放。
@@ -298,9 +309,27 @@ fun EditorScreen(vm: AppViewModel) {
                                     var lastPointerId = down.id
 
                                     while (true) {
-                                        val event = awaitPointerEvent()
+                                        // 静止长按时系统可能只派发按下和抬起，不会持续派发移动事件。
+                                        val pending = mode == 0 && !pastSlop && !longFired
+                                        val event = if (pending) {
+                                            val remaining = down.uptimeMillis + longPressTimeout - android.os.SystemClock.uptimeMillis()
+                                            withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                                        } else awaitPointerEvent()
+                                        if (event == null) {
+                                            longFired = true
+                                            downCell?.let { vm.floodErase(it.first, it.second) }
+                                            continue
+                                        }
                                         val pressed = event.changes.filter { it.pressed }
-                                        if (pressed.isEmpty()) break
+                                        if (pressed.isEmpty()) {
+                                            val up = event.changes.firstOrNull { it.id == down.id }
+                                            if (pending && up != null && up.uptimeMillis - down.uptimeMillis >= longPressTimeout &&
+                                                (up.position - down.position).getDistance() < slopPx) {
+                                                longFired = true
+                                                downCell?.let { vm.floodErase(it.first, it.second) }
+                                            }
+                                            break
+                                        }
 
                                         if (pressed.size >= 2) {
                                             // 双指：回滚误涂笔画（捏合不应落笔），进入缩放平移
@@ -336,15 +365,6 @@ fun EditorScreen(vm: AppViewModel) {
 
                                         if (!pastSlop) {
                                             val moved = (change.position - down.position).getDistance()
-                                            if (!longFired && moved < slopPx &&
-                                                change.uptimeMillis - down.uptimeMillis > longPressTimeout
-                                            ) {
-                                                // 长按：洪水擦除（任意工具）
-                                                longFired = true
-                                                downCell?.let { vm.floodErase(it.first, it.second) }
-                                                change.consume()
-                                                continue
-                                            }
                                             if (moved >= slopPx && !longFired) {
                                                 pastSlop = true
                                                 if (isCircle &&
@@ -571,13 +591,9 @@ fun EditorScreen(vm: AppViewModel) {
                 }
                 TextButton(
                     onClick = {
-                        if (vm.settings.aiServiceUrl.isBlank()) {
-                            showAiConfig = true
-                        } else {
-                            vm.aiOptimize()
-                        }
+                        showAiConfig = true
                     },
-                    enabled = !vm.aiProcessing
+                    enabled = vm.bitmap != null && !vm.aiProcessing
                 ) {
                     if (vm.aiProcessing) {
                         androidx.compose.material3.CircularProgressIndicator(
@@ -650,7 +666,7 @@ fun EditorScreen(vm: AppViewModel) {
                         )
                     }
                 }
-                items(vm.gridPalette, key = { it.hex }) { pc ->
+                items(vm.gridPalette.ifEmpty { vm.activePalette }, key = { it.hex }) { pc ->
                     val selected = vm.selectedPaintColor?.hex == pc.hex
                     val inStock = vm.inventoryStore.isInStock(vm.currentBrand, pc.hex)
                     Column(
@@ -721,6 +737,12 @@ fun EditorScreen(vm: AppViewModel) {
 
     // ---------- 导出对话框 ----------
     if (showExport) {
+        fun saveAndShare(mime: String, save: () -> android.net.Uri) {
+            showExport = false
+            runCatching { share(context, save(), mime) }.onFailure {
+                android.widget.Toast.makeText(context, "导出或分享失败，请检查存储空间", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
         ExportDialog(
             initialPitch = vm.settings.pdfBeadPitch,
             initialGridInterval = vm.settings.gridInterval,
@@ -740,24 +762,23 @@ fun EditorScreen(vm: AppViewModel) {
                 vm.exportPatternPdf(pitch, hideWhite, mirror, attachStats, gridInterval, gridLineColorHex)
             },
             onStats = {
-                showExport = false
-                val bmp = Exporter.renderStatsBitmap(vm.statRows(), vm.totalBeadCount)
-                val uri = Exporter.savePngToPictures(context, bmp, "拼豆颜色统计.png")
-                share(context, uri, "image/png")
+                saveAndShare("image/png") {
+                    val bmp = Exporter.renderStatsBitmap(vm.statRows(), vm.totalBeadCount)
+                    Exporter.savePngToPictures(context, bmp, "拼豆颜色统计.png")
+                }
             },
             onList = {
-                showExport = false
-                val csv = Exporter.buildShoppingListCsv(vm.statRows(), vm.totalBeadCount)
-                val uri = Exporter.saveCsvToDownloads(context, csv, "拼豆采购清单.csv")
-                share(context, uri, "text/csv")
+                saveAndShare("text/csv") {
+                    val csv = Exporter.buildShoppingListCsv(vm.statRows(), vm.totalBeadCount)
+                    Exporter.saveCsvToDownloads(context, csv, "拼豆采购清单.csv")
+                }
             },
             onPatternCsv = {
-                showExport = false
-                val g = vm.gridData ?: return@ExportDialog
-                val uri = Exporter.savePatternCsvToDownloads(
-                    context, g, "拼豆图纸_${g.n}x${g.m}.csv", vm.scopeFilter()
-                )
-                share(context, uri, "text/csv")
+                saveAndShare("text/csv") {
+                    Exporter.savePatternCsvToDownloads(
+                        context, grid, "拼豆图纸_${grid.n}x${grid.m}.csv", vm.scopeFilter()
+                    )
+                }
             }
         )
     }
@@ -768,7 +789,7 @@ fun EditorScreen(vm: AppViewModel) {
             onDismissRequest = { showPaletteSwitch = false },
             title = { Text("切换拼豆品牌与色板") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         "切换后图纸将就近适配所选官方色板（可撤回）",
                         style = MaterialTheme.typography.bodySmall,
@@ -833,6 +854,25 @@ fun EditorScreen(vm: AppViewModel) {
         )
     }
 
+    if (confirmLeave) {
+        AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            title = { Text("保存修改后再返回？") },
+            text = { Text("放弃后，本次未保存的修改将丢失。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLeave = false
+                    leaveAfterSave = true
+                    showSaveDialog = true
+                }) { Text("保存并返回") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLeave = false }) { Text("继续编辑") }
+                TextButton(onClick = { confirmLeave = false; vm.leaveEditor() }) { Text("放弃修改") }
+            }
+        )
+    }
+
     // ---------- 保存项目对话框 ----------
     if (showSaveDialog) {
         var saveName by remember { mutableStateOf("拼豆_${grid.n}x${grid.m}") }
@@ -850,8 +890,8 @@ fun EditorScreen(vm: AppViewModel) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.saveCurrentProject(saveName)
                     showSaveDialog = false
+                    if (vm.saveCurrentProject(saveName) && leaveAfterSave) vm.leaveEditor()
                 }) { Text("保存") }
             },
             dismissButton = {
@@ -863,6 +903,9 @@ fun EditorScreen(vm: AppViewModel) {
     // ---------- AI 配置对话框（未配置时内联弹出） ----------
     if (showAiConfig) {
         AiConfigDialog(
+            initialUrl = vm.settings.aiServiceUrl,
+            initialKey = vm.settings.aiReqKey,
+            hasEdits = vm.hasUnsavedChanges(),
             onDismiss = { showAiConfig = false },
             onConfirm = { url, reqKey ->
                 vm.settings.aiServiceUrl = url
@@ -877,18 +920,25 @@ fun EditorScreen(vm: AppViewModel) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiConfigDialog(
+    initialUrl: String,
+    initialKey: String,
+    hasEdits: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (url: String, reqKey: String) -> Unit
 ) {
-    var url by remember { mutableStateOf("") }
-    var reqKey by remember { mutableStateOf("image2") }
+    var url by remember { mutableStateOf(initialUrl) }
+    var reqKey by remember { mutableStateOf(initialKey) }
+    val uri = android.net.Uri.parse(url.trim())
+    val valid = uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("配置 AI 服务") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (hasEdits) Text("优化成功后将替换当前图纸，未保存的修改会丢失。")
                 OutlinedTextField(
                     value = url,
+                    isError = url.isNotBlank() && !valid,
                     onValueChange = { url = it },
                     label = { Text("AI 服务地址") },
                     placeholder = { Text("https://example.com/api/ai-optimize") },
@@ -912,7 +962,7 @@ private fun AiConfigDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (url.isNotBlank()) onConfirm(url.trim(), reqKey) }) {
+            TextButton(enabled = valid, onClick = { onConfirm(url.trim(), reqKey) }) {
                 Text("保存并优化")
             }
         },
@@ -1138,7 +1188,7 @@ private fun SubstitutionDialog(
         onDismissRequest = onDismiss,
         title = { Text("智能平替推荐") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     "图纸中使用颜色【${missingItem.key}】（${missingItem.name}），共需要 ${missingItem.requiredCount} 粒，当前豆仓显示缺货。",
                     style = MaterialTheme.typography.bodyMedium

@@ -26,6 +26,11 @@ class MainActivity : ComponentActivity() {
 
     private val vm: AppViewModel by viewModels()
 
+    override fun onStop() {
+        if (!isChangingConfigurations) vm.keepDraft()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(
@@ -38,6 +43,7 @@ class MainActivity : ComponentActivity() {
             )
         )
         super.onCreate(savedInstanceState)
+        vm.restoreDraft()
         setContent {
             PerlerBeadsTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {

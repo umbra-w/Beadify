@@ -23,6 +23,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +47,18 @@ import java.util.Locale
 fun ProjectsScreen(vm: AppViewModel) {
     // 每次进入刷新列表（保存/删除后也会自动反映）
     LaunchedEffect(Unit) { vm.refreshProjects() }
+    var deleteId by remember { mutableStateOf<String?>(null) }
+    vm.projects.firstOrNull { it.id == deleteId }?.let { project ->
+        AlertDialog(
+            onDismissRequest = { deleteId = null },
+            title = { Text("删除项目？") },
+            text = { Text("“${project.name}”删除后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = { vm.deleteProject(project.id); deleteId = null }) { Text("删除") }
+            },
+            dismissButton = { TextButton(onClick = { deleteId = null }) { Text("取消") } }
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -101,7 +116,7 @@ fun ProjectsScreen(vm: AppViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    TextButton(onClick = { vm.deleteProject(meta.id) }) {
+                    TextButton(onClick = { deleteId = meta.id }) {
                         Icon(
                             Icons.Filled.Delete,
                             contentDescription = "删除",

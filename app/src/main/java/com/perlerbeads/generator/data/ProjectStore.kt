@@ -2,6 +2,7 @@ package com.perlerbeads.generator.data
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.util.AtomicFile
 import com.perlerbeads.generator.model.GridData
 import com.perlerbeads.generator.ui.components.GridRenderer
 import java.io.File
@@ -14,6 +15,25 @@ class ProjectStore(context: Context) {
 
     private val dir = File(context.filesDir, "projects").apply { mkdirs() }
     private val thumbDir = File(context.filesDir, "project_thumbs").apply { mkdirs() }
+
+    private val draft = AtomicFile(File(context.filesDir, "editor-draft"))
+
+    fun writeDraft(project: SavedProject) {
+        val data = ProjectCodec.encode(project).toByteArray()
+        val stream = draft.startWrite()
+        try {
+            stream.write(data)
+            draft.finishWrite(stream)
+        } catch (e: Exception) {
+            draft.failWrite(stream)
+            throw e
+        }
+    }
+
+    fun readDraft(): SavedProject? =
+        if (draft.baseFile.exists()) ProjectCodec.decode(String(draft.readFully())) else null
+
+    fun clearDraft() = draft.delete()
 
     data class ProjectMeta(
         val id: String,
@@ -47,7 +67,7 @@ class ProjectStore(context: Context) {
 
         runCatching {
             val grid = GridData(project.n, project.m, project.cells, emptySet(), project.shape)
-            val thumb = GridRenderer.renderCapped(grid, maxDim = 200, showBorders = true)
+            val thumb = GridRenderer.renderCapped(grid, maxDim = 200, showBorders = true, circle = project.circle)
             java.io.FileOutputStream(File(thumbDir, id.removeSuffix(".json") + ".png")).use {
                 thumb.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it)
             }

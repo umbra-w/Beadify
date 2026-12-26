@@ -8,10 +8,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,7 +63,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -300,8 +297,8 @@ fun BoardWorkScreen(vm: AppViewModel) {
             contentAlignment = Alignment.Center
         ) {
             if (slice != null) {
-                var zoom by remember(slice.index) { mutableFloatStateOf(1f) }
-                var offset by remember(slice.index) { mutableStateOf(Offset.Zero) }
+                var zoom by remember(slice, vm.boardSize) { mutableFloatStateOf(1f) }
+                var offset by remember(slice, vm.boardSize) { mutableStateOf(Offset.Zero) }
                 var containerSize by remember { mutableStateOf(IntSize.Zero) }
 
                 val bitmap = remember(grid, slice, vm.completedCells, vm.spotlightKey) {
@@ -312,94 +309,31 @@ fun BoardWorkScreen(vm: AppViewModel) {
                     modifier = Modifier
                         .fillMaxSize()
                         .onSizeChanged { containerSize = it }
-                        .pointerInput(slice.index, containerSize, bitmap) {
-                            val slopPx = viewConfiguration.touchSlop
-                            var lastTapTime = 0L
-                            var lastTapPos = Offset.Zero
-
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                var isTransform = false
-                                var pastSlop = false
-                                var last = down.position
-                                var lastPointerId = down.id
-
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val pressed = event.changes.filter { it.pressed }
-                                    if (pressed.isEmpty()) {
-                                        if (!isTransform && !pastSlop) {
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastTapTime < 320L && (down.position - lastTapPos).getDistance() < 50f) {
-                                                // 双击缩放切换
-                                                zoom = if (zoom > 1.2f) 1f else 2.5f
-                                                offset = Offset.Zero
-                                                lastTapTime = 0L
-                                            } else {
-                                                lastTapTime = now
-                                                lastTapPos = down.position
-                                                // 单击打勾/取消打勾
-                                                val tapped = BoardSliceRenderer.tapToCell(
-                                                    tapX = down.position.x,
-                                                    tapY = down.position.y,
-                                                    containerW = containerSize.width.toFloat(),
-                                                    containerH = containerSize.height.toFloat(),
-                                                    bmpW = bitmap.width.toFloat(),
-                                                    bmpH = bitmap.height.toFloat(),
-                                                    zoom = zoom,
-                                                    offsetX = offset.x,
-                                                    offsetY = offset.y,
-                                                    cols = slice.cols,
-                                                    rows = slice.rows
-                                                )
-                                                if (tapped != null) {
-                                                    val (r, c) = tapped
-                                                    val gr = slice.rowStart + r
-                                                    val gc = slice.colStart + c
-                                                    vm.toggleCellDone(gr, gc, slice)
-                                                }
-                                            }
-                                        }
-                                        break
-                                    }
-
-                                    if (pressed.size >= 2) {
-                                        isTransform = true
-                                        val zoomChange = event.calculateZoom()
-                                        val panChange = event.calculatePan()
-                                        if (zoomChange.isFinite() && zoomChange > 0f) {
-                                            zoom = (zoom * zoomChange).coerceIn(1f, 5f)
-                                        }
-                                        if (panChange.x.isFinite() && panChange.y.isFinite() && zoom > 1.05f) {
-                                            offset = clampOffset(
-                                                offset + panChange, zoom,
-                                                containerSize.width.toFloat(), containerSize.height.toFloat(),
-                                                bitmap.width.toFloat(), bitmap.height.toFloat()
-                                            )
-                                        }
-                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                        last = pressed[0].position
-                                        lastPointerId = pressed[0].id
-                                        continue
-                                    }
-
-                                    val change = pressed[0]
-                                    val moved = (change.position - down.position).getDistance()
-                                    if (moved > slopPx) {
-                                        pastSlop = true
-                                    }
-
-                                    if (pastSlop && zoom > 1.05f) {
-                                        val delta = change.position - last
-                                        offset = clampOffset(
-                                            offset + delta, zoom,
-                                            containerSize.width.toFloat(), containerSize.height.toFloat(),
-                                            bitmap.width.toFloat(), bitmap.height.toFloat()
-                                        )
-                                        last = change.position
-                                        if (change.positionChanged()) change.consume()
+                        .pointerInput(slice, vm.boardSize, containerSize) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    zoom = if (zoom > 1.2f) 1f else 2.5f
+                                    offset = Offset.Zero
+                                },
+                                onTap = { pos ->
+                                    val tapped = BoardSliceRenderer.tapToCell(
+                                        pos.x, pos.y, containerSize.width.toFloat(), containerSize.height.toFloat(),
+                                        bitmap.width.toFloat(), bitmap.height.toFloat(),
+                                        zoom, offset.x, offset.y, slice.cols, slice.rows
+                                    )
+                                    if (tapped != null) {
+                                        vm.toggleCellDone(slice.rowStart + tapped.first, slice.colStart + tapped.second, slice)
                                     }
                                 }
+                            )
+                        }
+                        .pointerInput(slice, vm.boardSize, containerSize) {
+                            detectTransformGestures { _, pan, factor, _ ->
+                                zoom = (zoom * factor).coerceIn(1f, 5f)
+                                offset = clampOffset(
+                                    offset + pan, zoom, containerSize.width.toFloat(), containerSize.height.toFloat(),
+                                    bitmap.width.toFloat(), bitmap.height.toFloat()
+                                )
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -546,17 +480,18 @@ fun BoardWorkScreen(vm: AppViewModel) {
 
             if (slice != null) {
                 val done = slice.index in vm.completedBoards
-                TextButton(onClick = { vm.toggleBoardDone(slice.index) }) {
+                TextButton(enabled = slice.total > 0, onClick = { vm.toggleBoardDone(slice.index) }) {
                     Icon(
                         if (done) Icons.Filled.Flag else Icons.Filled.Check,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(2.dp))
-                    Text(if (done) "取消完成" else "本板全勾")
+                    Text(if (slice.total == 0) "空板" else if (done) "取消完成" else "本板全勾")
                 }
 
                 IconButton(
+                    enabled = slice.total > 0,
                     onClick = { vm.resetSliceProgress(slice) },
                     modifier = Modifier.size(32.dp)
                 ) {
@@ -569,12 +504,10 @@ fun BoardWorkScreen(vm: AppViewModel) {
                 }
             }
 
+            val next = vm.nextIncompleteBoard()
             TextButton(
-                onClick = {
-                    val next = slices.firstOrNull { it.index !in vm.completedBoards && it.index != vm.currentBoard }
-                    if (next != null) vm.selectBoard(next.index)
-                },
-                enabled = slices.any { it.index !in vm.completedBoards }
+                onClick = { next?.let { vm.selectBoard(it) } },
+                enabled = next != null
             ) {
                 Icon(Icons.Filled.Flag, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(2.dp))

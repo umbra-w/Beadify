@@ -14,23 +14,25 @@ data class BackgroundResult(
  * 一键去背景：识别边界出现最多的色键，从边界做洪水填充去除。
  * 对应 page.tsx L1272-1369。
  */
-fun autoRemoveBackground(grid: Array<Array<MappedPixel>>): BackgroundResult {
+fun autoRemoveBackground(
+    grid: Array<Array<MappedPixel>>,
+    inScope: ((Int, Int) -> Boolean)? = null
+): BackgroundResult {
+    if (grid.isEmpty() || grid[0].isEmpty()) return BackgroundResult(grid, 0)
     val m = grid.size
     val n = grid[0].size
 
     val borderCounts = HashMap<String, Int>()
-    fun countBorder(row: Int, col: Int) {
-        val cell = grid.getOrNull(row)?.getOrNull(col) ?: return
-        if (cell.isExternal || cell.key == TRANSPARENT_KEY) return
+    val border = mutableListOf<Pair<Int, Int>>()
+    for (row in 0 until m) for (col in 0 until n) {
+        if (inScope?.invoke(row, col) == false) continue
+        if (row > 0 && row < m - 1 && col > 0 && col < n - 1 &&
+            (inScope == null || (inScope(row - 1, col) && inScope(row + 1, col) &&
+                inScope(row, col - 1) && inScope(row, col + 1)))) continue
+        val cell = grid[row][col]
+        if (cell.isExternal || cell.key == TRANSPARENT_KEY) continue
+        border.add(row to col)
         borderCounts[cell.key] = (borderCounts[cell.key] ?: 0) + 1
-    }
-    for (col in 0 until n) {
-        countBorder(0, col)
-        if (m > 1) countBorder(m - 1, col)
-    }
-    for (row in 1 until m - 1) {
-        countBorder(row, 0)
-        if (n > 1) countBorder(row, n - 1)
     }
     if (borderCounts.isEmpty()) return BackgroundResult(grid, 0)
 
@@ -49,19 +51,13 @@ fun autoRemoveBackground(grid: Array<Array<MappedPixel>>): BackgroundResult {
 
     fun pushIfTarget(row: Int, col: Int) {
         if (row < 0 || row >= m || col < 0 || col >= n || visited[row][col]) return
+        if (inScope?.invoke(row, col) == false) return
         val cell = newGrid[row][col]
         if (cell.isExternal || cell.key != targetKey) return
         visited[row][col] = true
         stack.add(row to col)
     }
-    for (col in 0 until n) {
-        pushIfTarget(0, col)
-        if (m > 1) pushIfTarget(m - 1, col)
-    }
-    for (row in 1 until m - 1) {
-        pushIfTarget(row, 0)
-        if (n > 1) pushIfTarget(row, n - 1)
-    }
+    for ((row, col) in border) pushIfTarget(row, col)
     if (stack.isEmpty()) return BackgroundResult(grid, 0)
 
     var removedCount = 0

@@ -233,18 +233,14 @@ object Exporter {
                 put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PerlerBeads")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
-            resolver.openOutputStream(uri)?.use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return uri
+            return publish(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) { out ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+            }
         } else {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "PerlerBeads")
             dir.mkdirs()
             val file = File(dir, name)
-            FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
+            FileOutputStream(file).use { out -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) }
             android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("image/png"), null)
             return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         }
@@ -259,17 +255,10 @@ object Exporter {
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PerlerBeads")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
-            resolver.openOutputStream(uri)?.use { out ->
-                // UTF-8 BOM
+            return publish(context, MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) { out ->
                 out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
                 out.write(content.toByteArray(Charsets.UTF_8))
             }
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return uri
         } else {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "PerlerBeads")
             dir.mkdirs()
@@ -291,13 +280,9 @@ object Exporter {
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PerlerBeads")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
-            resolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return uri
+            return publish(context, MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) { out ->
+                out.write(bytes)
+            }
         } else {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "PerlerBeads")
             dir.mkdirs()
@@ -307,7 +292,19 @@ object Exporter {
         }
     }
 
-    private fun writeBitmapTo(out: OutputStream, bitmap: Bitmap) {
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun publish(context: Context, collection: Uri, values: ContentValues, write: (OutputStream) -> Unit): Uri {
+        val resolver = context.contentResolver
+        val uri = resolver.insert(collection, values) ?: error("无法创建导出文件")
+        try {
+            checkNotNull(resolver.openOutputStream(uri)) { "无法写入导出文件" }.use(write)
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            check(resolver.update(uri, values, null, null) > 0) { "导出文件未保存" }
+            return uri
+        } catch (e: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
     }
 }

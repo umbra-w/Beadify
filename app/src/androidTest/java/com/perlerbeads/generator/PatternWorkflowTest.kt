@@ -32,9 +32,11 @@ class PatternWorkflowTest {
         val base = runner.targetContext
         val prefix = "workflow_${System.nanoTime()}_"
         val files = mutableSetOf<String>()
+        val dir = java.io.File(base.cacheDir, prefix).apply { mkdirs() }
         val app = object : Application() {
             init { attachBaseContext(base) }
             override fun getApplicationContext(): Context = this
+            override fun getFilesDir() = dir
             override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
                 files.add(prefix + name)
                 return base.getSharedPreferences(prefix + name, mode)
@@ -44,6 +46,7 @@ class PatternWorkflowTest {
             AppViewModel(app).check()
         } finally {
             files.forEach { base.deleteSharedPreferences(it) }
+            dir.deleteRecursively()
         }
     }
 
@@ -131,6 +134,131 @@ class PatternWorkflowTest {
         while (processing && System.currentTimeMillis() < deadline) Thread.sleep(10)
         assertFalse(processing)
         assertNotNull(toast, gridData)
+    }
+
+    @Test
+    fun circleEditsPreserveHiddenCellsAndUndoRestoresCleanState() = withEditor {
+        val bmp = Bitmap.createBitmap(50, 50, Bitmap.Config.ARGB_8888)
+        try {
+            settings.gridShape = GridShape.CIRCLE
+            settings.granularity = 50
+            bmp.eraseColor(0xffffffff.toInt())
+            onCropDone(bmp)
+            generateAndWait { generate() }
+            val g = gridData!!
+            val before = g.deepCopyCells()
+            val frame = circleFrame!!
+            val src = gridPalette.single()
+            val other = activePalette.first { it.hex != src.hex }
+            assertEquals(1976, totalBeadCount)
+            fun unchangedOutside() {
+                for (r in g.cells.indices) for (c in g.cells[r].indices) {
+                    if (!frame.contains(r, c)) assertEquals(before[r][c], g.cells[r][c])
+                }
+            }
+            assertFalse(hasUnsavedChanges())
+            autoRemoveBackground()
+            assertEquals(0, totalBeadCount)
+            assertEquals("已去除背景 1976 粒", toast)
+            unchangedOutside()
+            undo()
+            assertFalse(hasUnsavedChanges())
+            floodErase(25, 25)
+            assertEquals(0, totalBeadCount)
+            unchangedOutside()
+            undo()
+            replaceAll(other)
+            assertEquals("已替换 1976 粒", toast)
+            unchangedOutside()
+            undo()
+            substituteColorInGrid(src.hex, other)
+            assertEquals(other.hex, gridPalette.single().hex)
+            unchangedOutside()
+            undo()
+            setSelectedPaint(other)
+            strokePaint(25, 25)
+            endStroke()
+            toggleExclude(src.hex)
+            assertEquals(other.hex, gridPalette.single().hex)
+            unchangedOutside()
+            undo()
+            cleanSpeckles()
+            unchangedOutside()
+            updateCircleFrame(CircleGeometry(14f, 25f, 5f))
+            assertTrue(hasUnsavedChanges())
+            keepDraft()
+            val recovered = AppViewModel(getApplication<Application>())
+            recovered.restoreDraft()
+            assertEquals(Screen.Editor, recovered.screen)
+            assertEquals(circleFrame, recovered.circleFrame)
+            assertTrue(g.cells.contentDeepEquals(recovered.gridData!!.cells))
+            assertTrue(recovered.hasUnsavedChanges())
+            assertTrue(recovered.saveCurrentProject("恢复"))
+            assertFalse(recovered.hasUnsavedChanges())
+            assertNull(projectStore.readDraft())
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    @Test
+    fun editingDraftIsClearedOnUndoOrDiscard() = withEditor {
+        importPatternCsv("A01,A02")
+        strokeErase(0, 0)
+        endStroke()
+        enterBoardWork()
+        keepDraft()
+        assertNotNull(projectStore.readDraft())
+        goBack()
+        undo()
+        keepDraft()
+        assertNull(projectStore.readDraft())
+        redo()
+        keepDraft()
+        leaveEditor()
+        assertEquals(Screen.Home, screen)
+        assertNull(projectStore.readDraft())
+    }
+
+    @Test
+    fun nextBoardWrapsAndNeverJumpsToAnEmptyBoard() = withEditor {
+        importPatternCsv((0..49).joinToString(",") { if (it < 48) "A01" else "ERASE" })
+        changeBoardSize(16)
+        enterBoardWork()
+        selectBoard(1)
+        assertEquals(2, nextIncompleteBoard())
+        toggleBoardDone(1)
+        assertEquals(2, currentBoard)
+        assertEquals(0, nextIncompleteBoard())
+        toggleBoardDone(2)
+        assertEquals(0, currentBoard)
+        assertNull(nextIncompleteBoard())
+        toggleBoardDone(0)
+        assertEquals(0, currentBoard)
+        assertEquals(48, completedCells.size)
+        assertNull(nextIncompleteBoard())
+        toggleBoardDone(0)
+        assertEquals(32, completedCells.size)
+    }
+
+    @Test
+    fun badImportsAndEmptyTextNeverReplaceTheCurrentPattern() = withEditor {
+        importPatternCsv("A01,A02")
+        val before = gridData
+        val missing = android.net.Uri.fromFile(java.io.File(getApplication<Application>().filesDir, "missing"))
+        importPatternUri(getApplication(), missing)
+        assertTrue(toast.orEmpty().contains("无法读取"))
+        onImagePicked(getApplication(), missing)
+        assertTrue(toast.orEmpty().contains("无法读取"))
+        for (invalid in listOf("", "色号,数量", "A01,A02\nA03", "invalid")) {
+            importPatternCsv(invalid)
+            assertTrue(toast.orEmpty().contains("导入失败"))
+        }
+        textBeadText = " "
+        generateTextBeads()
+        assertEquals("请输入文字", toast)
+        assertSame(before, gridData)
+        assertFalse(processing)
     }
 
     @Test
@@ -430,6 +558,51 @@ class PatternWorkflowTest {
             tall.recycle()
             reply.recycle()
         }
+    }
+
+    @Test
+    fun cameraJpegRespectsExifOrientationBeforeCropping() = withEditor {
+        val file = java.io.File(getApplication<Application>().filesDir, "portrait.jpg")
+        val image = Bitmap.createBitmap(80, 40, Bitmap.Config.ARGB_8888)
+        image.eraseColor(android.graphics.Color.BLUE)
+        android.graphics.Canvas(image).drawRect(0f, 0f, 40f, 40f, Paint().apply { color = android.graphics.Color.RED })
+        file.outputStream().use { image.compress(Bitmap.CompressFormat.JPEG, 100, it) }
+        image.recycle()
+        android.media.ExifInterface(file.absolutePath).apply {
+            setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "6")
+            saveAttributes()
+        }
+        onImagePicked(getApplication(), android.net.Uri.fromFile(file))
+        assertEquals(Screen.Crop, screen)
+        val photo = sourceBitmap!!
+        assertEquals(40, photo.width)
+        assertEquals(80, photo.height)
+        assertTrue(android.graphics.Color.red(photo.getPixel(20, 12)) > 240)
+        assertTrue(android.graphics.Color.blue(photo.getPixel(20, 65)) > 240)
+        photo.recycle()
+    }
+
+    @Test
+    fun editingTextBeforeRenderReturnsRejectsTheOldResult() = withEditor {
+        importPatternCsv("A01")
+        val old = gridData
+        navigate(Screen.TextBeads)
+        textBeadText = "First"
+        generateAndWait {
+            generateTextBeads()
+            textBeadText = "Second"
+        }
+        assertSame(old, gridData)
+        assertEquals(Screen.TextBeads, screen)
+        generateAndWait {
+            generateTextBeads()
+            textBeadShadowEnabled = true
+        }
+        assertSame(old, gridData)
+        textBeadText = "Long".repeat(60)
+        generateAndWait { generateTextBeads() }
+        assertNotSame(old, gridData)
+        assertEquals(200, gridData!!.n)
     }
 
     @Test

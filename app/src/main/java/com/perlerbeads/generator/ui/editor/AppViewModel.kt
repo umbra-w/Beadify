@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.runtime.getValue
@@ -188,7 +190,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         toast = "已重做"
     }
 
-    fun clearEditHistory() {
+    private var savedState: Snapshot? = null
+    private var savedCircle: CircleGeometry? = null
+
+    private fun markSaved() {
+        savedState = gridData?.let { snapshot(it) }
+        savedCircle = circleFrame
+    }
+
+    fun hasUnsavedChanges(): Boolean {
+        val g = gridData ?: return false
+        val saved = savedState ?: return true
+        return circleFrame != savedCircle || currentBrand != saved.brand ||
+            settings.colorSystem != saved.colorSystem || !saved.cells.contentDeepEquals(g.cells)
+    }
+
+    private fun clearEditHistory() {
+        markSaved()
         editHistory.clear()
         redoStack.clear()
         strokeStart = null
@@ -281,14 +299,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 一键将图纸中指定颜色格子替换为平替色。 */
     fun substituteColorInGrid(fromHex: String, toColor: PaletteColor) {
         val g = gridData ?: return
-        saveSnapshot()
-        g.cells = com.perlerbeads.generator.algorithm.ColorSubstitution.substituteColorInCells(
-            cells = g.cells,
-            fromHex = fromHex,
-            toColor = toColor
-        )
-        gridVersion++
-        recomputeStats()
+        if (editVisible(g) { cells ->
+                com.perlerbeads.generator.algorithm.ColorSubstitution.substituteColorInCells(
+                    cells, fromHex, toColor
+                )
+            } == 0) return
         toast = "已将 ${fromHex} 批量平替为 ${toColor.key}"
     }
 
@@ -303,7 +318,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 图片 ----------
 
     fun onImagePicked(context: Context, uri: Uri) {
-        val bmp = decodeSampledBitmap(context, uri) ?: return
+        val bmp = runCatching { decodeSampledBitmap(context, uri) }.getOrNull() ?: run {
+            toast = "无法读取图片，请重新选择"
+            return
+        }
         sourceBitmap = bmp
         settingsDraft = null
         bitmap = bmp
@@ -467,15 +485,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (strokeChanged) restore(start)
     }
 
+    // 框外既不能充当连通路径或飞点邻居，也不能被改写。提交时只统计框内实际变化。
+    private inline fun editVisible(
+        g: GridData,
+        edit: (Array<Array<MappedPixel>>) -> Array<Array<MappedPixel>>
+    ): Int {
+        val inside = circleFilter(g)
+        val input = if (inside == null) g.cells else Array(g.m) { r ->
+            Array(g.n) { c -> if (inside(r, c)) g.cells[r][c] else transparentColorData }
+        }
+        val result = edit(input)
+        var changes = 0
+        for (r in result.indices) for (c in result[r].indices) {
+            if (inside?.invoke(r, c) == false) result[r][c] = g.cells[r][c]
+            else if (result[r][c] != g.cells[r][c]) changes++
+        }
+        if (changes > 0) {
+            saveSnapshot()
+            g.cells = result
+            gridVersion++
+            recomputeStats()
+        }
+        return changes
+    }
+
     fun floodErase(row: Int, col: Int) {
         val g = gridData ?: return
         if (!isEditable(g, row, col)) return
-        val cell = g.cells.getOrNull(row)?.getOrNull(col) ?: return
-        if (cell.isExternal) return
-        saveSnapshot()
-        g.cells = floodFillErase(g.cells, row, col, cell.key)
-        gridVersion++
-        recomputeStats()
+        val cell = g.cells[row][col]
+        if (!cell.isExternal) editVisible(g) { floodFillErase(it, row, col, cell.key) }
     }
 
     fun replaceAll(target: PaletteColor?) {
@@ -483,25 +521,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val src = selectedPaintColor ?: return
         val t = target ?: return
         if (src.hex.equals(t.hex, ignoreCase = true)) return
-        val res = replaceColor(
-            g.cells,
-            MappedPixel(src.key, src.hex, false),
-            MappedPixel(t.key, t.hex, false)
-        )
-        if (res.replaceCount > 0) {
-            saveSnapshot()
-            g.cells = res.grid
-            gridVersion++
-            recomputeStats()
-            toast = "已替换 ${res.replaceCount} 粒"
-        } else {
-            toast = "没有可替换的单元格"
+        val count = editVisible(g) {
+            replaceColor(it, MappedPixel(src.key, src.hex), MappedPixel(t.key, t.hex)).grid
         }
+        toast = if (count > 0) "已替换 $count 粒" else "没有可替换的单元格"
     }
 
     fun autoRemoveBackground() {
         val g = gridData ?: return
-        val res = autoRemoveBackground(g.cells)
+        val res = autoRemoveBackground(g.cells, circleFilter(g))
         if (res.removedCount > 0) {
             saveSnapshot()
             g.cells = res.grid
@@ -519,24 +547,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun cleanSpeckles(maxIslandSize: Int = 1, protectDiagonal: Boolean = true) {
         val g = gridData ?: return
-        val cleaned = IslandCleanup.cleanupSpeckles(
-            g.cells,
-            maxIslandSize = maxIslandSize,
-            protectDiagonalLines = protectDiagonal
-        )
-        var changeCount = 0
-        for (r in 0 until g.m) {
-            for (c in 0 until g.n) {
-                if (g.cells[r][c].key != cleaned[r][c].key) {
-                    changeCount++
-                }
-            }
+        val changeCount = editVisible(g) {
+            IslandCleanup.cleanupSpeckles(it, maxIslandSize = maxIslandSize, protectDiagonalLines = protectDiagonal)
         }
         if (changeCount > 0) {
-            saveSnapshot()
-            g.cells = cleaned
-            gridVersion++
-            recomputeStats()
             toast = "已清理 ${changeCount} 处孤立飞点（可撤回）"
         } else {
             toast = "未检测到孤立飞点"
@@ -548,15 +562,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val g = gridData ?: return
         val colors = gridPalette
         val used = colors.map { it.hex.uppercase() }.toSet()
-        val res = excludeColor(g.cells, hex.uppercase(), used, colors, emptySet())
-        if (!res.success) {
+        val changed = editVisible(g) { excludeColor(it, hex.uppercase(), used, colors, emptySet()).grid }
+        if (changed == 0) {
             toast = "图中没有可替代的颜色"
             return
         }
-        saveSnapshot()
-        g.cells = res.grid
-        gridVersion++
-        recomputeStats()
         if (selectedPaintColor?.hex.equals(hex, ignoreCase = true)) {
             selectedPaintColor = gridPalette.firstOrNull()
         }
@@ -631,6 +641,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 sourceBitmap = newBmp
                 settingsDraft = null
                 openPattern(pattern)
+                savedState = null
                 toast = "AI 优化完成"
             } catch (e: Exception) {
                 if (stillEditing()) toast = "AI 优化失败：${e.message ?: "未知错误"}"
@@ -733,6 +744,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun changeBoardSize(size: Int) {
         val next = size.coerceIn(8, 96)
         if (next == boardSize) return
+        spotlightKey = null
         boardSize = next
         settings.boardSize = next
         val g = gridData ?: return
@@ -744,7 +756,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         currentBoard = firstIncompleteBoard(g)
     }
 
+    fun nextIncompleteBoard(): Int? {
+        val g = gridData ?: return null
+        val count = com.perlerbeads.generator.algorithm.boardCount(g.n, g.m, boardSize)
+        for (step in 1 until count) {
+            val index = (currentBoard + step) % count
+            if (index !in completedBoards) return index
+        }
+        return null
+    }
+
     fun selectBoard(index: Int) {
+        if (index != currentBoard) spotlightKey = null
         currentBoard = index
     }
 
@@ -781,6 +804,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val scope = scopeFilter()
         val slices = sliceBoards(g, boardSize, scope)
         val slice = slices.getOrNull(index) ?: return
+        if (slice.total == 0) return
         val next = toggleSliceCompletion(g, slice, completedCells, scope)
         completedCells = next
         settings.saveCellProgress(gridContentKey(g), next)
@@ -788,7 +812,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         completedBoards = updatedBoards
         settings.saveBoardProgress(boardProgressKey(g, boardSize), updatedBoards)
         if (index in updatedBoards) {
-            currentBoard = firstIncompleteBoard(g)
+            selectBoard(nextIncompleteBoard() ?: index)
         }
     }
 
@@ -810,7 +834,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val scope = scopeFilter()
         val slices = sliceBoards(g, boardSize, scope)
         if (slices.isEmpty()) return 0
-        return slices.firstOrNull { it.index !in completedBoards }?.index ?: slices.lastIndex
+        return slices.firstOrNull { it.index !in completedBoards }?.index ?: slices.lastOrNull { it.total > 0 }?.index ?: 0
     }
 
     // ---------- 文字拼豆 ----------
@@ -845,6 +869,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 由文字直接生成网格，成功后进入编辑器。 */
+    private fun textInputs() = listOf(
+        textBeadText, textBeadRows, textBeadFont, textBeadBgWhite, textBeadColorMode,
+        textBeadColor, textBeadGradientEndColor, textBeadShadowEnabled, textBeadShadowColor,
+        textBeadOutlineEnabled, textBeadOutlineColor
+    )
+
     fun generateTextBeads() {
         if (processing) return
         val c = textBeadColor ?: activePalette.firstOrNull() ?: run {
@@ -895,31 +925,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
 
         val origin = screen
+        val inputs = textInputs()
         val text = textBeadText
         val rows = textBeadRows
         processing = true
         viewModelScope.launch {
-            val result = withContext(Dispatchers.Default) {
-                com.perlerbeads.generator.algorithm.TextBeads.renderTextGrid(
-                    text, rows, style, true, bg
-                )
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    com.perlerbeads.generator.algorithm.TextBeads.renderTextGrid(
+                        text, rows, style, true, bg
+                    )
+                }
+                if (screen != origin || activePalette != style.palette || inputs != textInputs()) return@launch
+                if (result == null) {
+                    toast = "文字无法生成有效笔画"
+                    return@launch
+                }
+                gridData = result
+                circleFrame = null
+                bitmap = null
+                sourceBitmap = null
+                settingsDraft = null
+                clearEditHistory()
+                recomputeStats()
+                selectedPaintColor = c
+                toast = null
+                navigate(Screen.Editor)
+            } catch (e: Exception) {
+                toast = "文字生成失败：${e.message ?: "请调整内容"}"
+            } finally {
+                processing = false
             }
-            processing = false
-            if (screen != origin || activePalette != style.palette) return@launch
-            if (result == null) {
-                toast = "文字无法生成有效笔画"
-                return@launch
-            }
-            gridData = result
-            circleFrame = null
-            bitmap = null
-            sourceBitmap = null
-            settingsDraft = null
-            clearEditHistory()
-            recomputeStats()
-            selectedPaintColor = c
-            toast = null
-            navigate(Screen.Editor)
         }
     }
 
@@ -927,6 +963,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 图纸 CSV 导入 ----------
 
     /** 导入 CSV 图纸并进入编辑器。 */
+    fun importPatternUri(context: Context, uri: Uri) {
+        val text = runCatching {
+            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        }.getOrNull()
+        if (text == null) toast = "无法读取图纸文件，请重新选择" else importPatternCsv(text)
+    }
+
     fun importPatternCsv(csvContent: String) {
         try {
             val grid = com.perlerbeads.generator.data.CsvCodec.importPatternCsv(
@@ -958,9 +1001,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 保存当前图纸为项目（不含原图，打开后可编辑/导出/分板，无法重新像素化）。 */
-    fun saveCurrentProject(name: String) {
-        val g = gridData ?: return
-        val saved = SavedProject(
+    private fun currentProject(name: String): SavedProject {
+        val g = requireNotNull(gridData)
+        return SavedProject(
             name = name.ifBlank { "未命名" },
             shape = g.shape,
             circle = circleFrame,
@@ -971,16 +1014,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             brand = currentBrand,
             cells = g.cells
         )
-        projectStore.save(saved)
+    }
+
+    fun saveCurrentProject(name: String): Boolean {
+        if (gridData == null) return false
+        try {
+            projectStore.save(currentProject(name))
+        } catch (e: Exception) {
+            toast = "保存失败，请检查存储空间后重试"
+            return false
+        }
+        markSaved()
+        projectStore.clearDraft()
         refreshProjects()
         toast = "已保存到我的项目"
+        return true
+    }
+
+    fun keepDraft() {
+        if (screen != Screen.Editor && screen != Screen.BoardWork) return
+        try {
+            if (hasUnsavedChanges()) projectStore.writeDraft(currentProject("未保存的编辑"))
+            else projectStore.clearDraft()
+        } catch (e: Exception) {
+            toast = "未能暂存修改，请手动保存项目"
+        }
+    }
+
+    fun restoreDraft() {
+        if (screen != Screen.Home) return
+        val draft = runCatching { projectStore.readDraft() }.getOrNull() ?: return
+        openSaved(draft)
+        savedState = null
+        toast = "已恢复上次未保存的图纸"
+    }
+
+    fun leaveEditor() {
+        projectStore.clearDraft()
+        goBack()
     }
 
     fun openProject(id: String) {
-        val p = projectStore.load(id) ?: run {
+        val p = runCatching { projectStore.load(id) }.getOrNull() ?: run {
             toast = "项目读取失败"
             return
         }
+        openSaved(p)
+    }
+
+    private fun openSaved(p: SavedProject) {
         circleFrame = p.circle
         bitmap = null
         sourceBitmap = null
@@ -1041,8 +1123,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         gridInterval: Int = settings.gridInterval,
         gridLineColorHex: String = settings.gridLineColorHex
     ) {
-        val g = gridData ?: run { toast = "请先生成图纸"; return }
+        val current = gridData ?: run { toast = "请先生成图纸"; return }
         if (exporting) return
+        val g = GridData(current.n, current.m, current.cells, current.initialColorKeys, current.shape)
+        val frame = effectiveCircleFrame(g)
+        val rows = statRows()
+        val count = totalBeadCount
         exporting = true
         toast = "正在导出图纸…"
         viewModelScope.launch {
@@ -1050,7 +1136,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val bmp = Exporter.renderPatternBitmap(
-                        g, circleFrame, statRows(), totalBeadCount,
+                        g, frame, rows, count,
                         hideWhite, mirror, attachStats,
                         gridInterval = gridInterval,
                         gridLineColorHex = gridLineColorHex
@@ -1075,8 +1161,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         gridInterval: Int,
         gridLineColorHex: String
     ) {
-        val g = gridData ?: run { toast = "请先生成图纸"; return }
+        val current = gridData ?: run { toast = "请先生成图纸"; return }
         if (exporting) return
+        val g = GridData(current.n, current.m, current.cells, current.initialColorKeys, current.shape)
+        val frame = effectiveCircleFrame(g)
+        val rows = statRows()
+        val count = totalBeadCount
         exporting = true
         settings.pdfBeadPitch = pitch
         toast = "正在生成 PDF（${pitch.label}）…"
@@ -1085,7 +1175,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = PdfExporter.buildPatternPdf(
-                        g, circleFrame, statRows(), totalBeadCount, pitch,
+                        g, frame, rows, count, pitch,
                         gridInterval = gridInterval, gridLineColorHex = gridLineColorHex,
                         hideWhite = hideWhite, mirror = mirror, attachStats = attachStats
                     )
@@ -1136,8 +1226,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var sample = 1
         while (maxDim / sample > 2400) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return context.contentResolver.openInputStream(uri)?.use {
+        val decoded = context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
+        }.getOrNull()
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> matrix.apply { setRotate(90f); postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> matrix.apply { setRotate(90f); postScale(1f, -1f) }
+            else -> return decoded
         }
+        val oriented = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (oriented !== decoded) decoded.recycle()
+        return oriented
     }
 }

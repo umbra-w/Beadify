@@ -59,13 +59,14 @@ fun PaletteManagerScreen(vm: AppViewModel) {
         vm.paletteRepository.getPaletteForBrand(selectedBrand)
     }
 
-    val cs = vm.settings.colorSystem
+    var cs by remember { mutableStateOf(vm.settings.colorSystem) }
     val displayPalette = remember(fullPalette, cs, selectedBrand) {
         vm.paletteRepository.convertPaletteToColorSystem(fullPalette, cs)
     }
 
     // 活动色板勾选
-    val paletteSelections = remember(selectedBrand) {
+    val palettes = remember { mutableMapOf<BeadBrand, MutableMap<String, Boolean>>() }
+    val paletteSelections = palettes.getOrPut(selectedBrand) {
         val saved = vm.settings.loadPaletteSelections(selectedBrand)
         mutableStateMapOf<String, Boolean>().apply {
             fullPalette.forEach { pc ->
@@ -75,7 +76,8 @@ fun PaletteManagerScreen(vm: AppViewModel) {
     }
 
     // 豆仓库存状态
-    val stockSelections = remember(selectedBrand) {
+    val inventories = remember { mutableMapOf<BeadBrand, MutableMap<String, Boolean>>() }
+    val stockSelections = inventories.getOrPut(selectedBrand) {
         val inStockSet = vm.inventoryStore.getInStockHexes(selectedBrand, fullPalette)
         mutableStateMapOf<String, Boolean>().apply {
             fullPalette.forEach { pc ->
@@ -121,10 +123,16 @@ fun PaletteManagerScreen(vm: AppViewModel) {
             },
             actions = {
                 TextButton(onClick = {
-                    vm.setBeadBrand(selectedBrand)
-                    vm.settings.savePaletteSelections(selectedBrand, paletteSelections.toMap())
-                    // 一次性原子批量持久化豆仓库存
-                    vm.inventoryStore.saveAllStock(selectedBrand, stockSelections.toMap())
+                    vm.settings.beadBrand = selectedBrand
+                    vm.settings.colorSystem = cs
+                    palettes.forEach { (brand, colors) ->
+                        vm.settings.savePaletteSelections(brand, colors)
+                    }
+                    inventories.forEach { (brand, stock) ->
+                        if (vm.inventoryStore.isInventoryConfigured(brand) || stock.containsValue(false)) {
+                            vm.inventoryStore.saveAllStock(brand, stock)
+                        }
+                    }
                     vm.refreshActivePalette()
                     vm.goBack()
                 }) { Text("保存并应用") }
@@ -158,7 +166,7 @@ fun PaletteManagerScreen(vm: AppViewModel) {
                 ColorSystem.entries.forEach { item ->
                     FilterChip(
                         selected = cs == item,
-                        onClick = { vm.setColorSystem(item) },
+                        onClick = { cs = item },
                         label = { Text(item.key) }
                     )
                 }

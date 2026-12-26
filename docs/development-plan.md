@@ -36,9 +36,9 @@ adb -s emulator-5580 shell am instrument -w -e class 'com.perlerbeads.generator.
 2026-12-26 · DONE · 基线 `514d077`。独立复评无未决 P0/P1。下列实现路径相对 `app/src/main/java/com/perlerbeads/generator/`。
 
 - `ui/settings/SettingsScreen.kt:104,192,361` 支持逐格调宽，保存进入豆仓前的草稿，照片合并提示改为从 0 或 5 开始。`ui/crop/CropScreen.kt:68` 返回时使用原图，`ui/crop/CropGeometry.kt:78` 修复全景图拖动异常。
-- `data/PaletteRepository.kt:110` 保留色板与库存的空交集。`ui/editor/AppViewModel.kt:208,242,383` 刷新文字颜色，拒绝切到空色板，丢弃计算期间已失效的结果。`data/ColorSystemMapping.kt:39` 对重号附上 MARD 编号，漫漫的 S4 可分别显示为 S4(R18) 和 S4(R24)。
-- `ui/editor/AppViewModel.kt:174,567,968,986` 将品牌、色号和画笔纳入编辑历史，排除操作只改当前图纸。新项目保存品牌。旧项目根据首个有效格的色号和 HEX 尝试匹配，无法唯一识别时沿用当前品牌。
-- `ui/editor/AppViewModel.kt:720,937,1077` 避免再次套用旧板进度，按当前品牌解析 CSV，传递 PDF 导出选项。`data/CsvCodec.kt:20,85` 保留圆框位置，框外标为透明，未知色号报告行列。`export/PdfExporter.kt:79` 按整图镜像后分页。`ui/components/GridRenderer.kt:20` 根据格宽缩放长色号。
+- `data/PaletteRepository.kt:110` 保留色板与库存的空交集。`ui/editor/AppViewModel.kt:227,261,378` 刷新文字颜色，拒绝切到空色板，丢弃计算期间已失效的结果。`data/ColorSystemMapping.kt:39` 对重号附上 MARD 编号，漫漫的 S4 可分别显示为 S4(R18) 和 S4(R24)。
+- `ui/editor/AppViewModel.kt:177,561,1014,1075` 将品牌、色号和画笔纳入编辑历史，排除操作只改当前图纸。新项目保存品牌。旧项目根据首个有效格的色号和 HEX 尝试匹配，无法唯一识别时沿用当前品牌。
+- `ui/editor/AppViewModel.kt:718,973,1156` 避免再次套用旧板进度，按当前品牌解析 CSV，传递 PDF 导出选项。`data/CsvCodec.kt:20,85` 保留圆框位置，框外标为透明，未知色号报告行列。`export/PdfExporter.kt:79` 按整图镜像后分页。`ui/components/GridRenderer.kt:20` 根据格宽缩放长色号。
 
 ### 测试结果
 
@@ -53,7 +53,7 @@ adb -s emulator-5580 shell am instrument -w com.perlerbeads.generator.test/andro
 
 Gradle 输出 `BUILD SUCCESSFUL`，175 项单元测试通过，无跳过。Android 35 x86_64 模拟器输出 `OK (28 tests)`，签名校验输出 `Verifies`。模拟器运行 Debug 构建，未在实体手机上验证。首次给旧 APK 运行 7 项新增流程用例，输出 `Tests run: 7, Failures: 7`。修复后这 7 项通过，随后增加旧图纸、空品牌和生成中更换色板用例。
 
-- `app/src/androidTest/java/com/perlerbeads/generator/PatternWorkflowTest.kt:44,56,79,89,112,130,159,196,216` 覆盖库存、撤回、导入、重开、重号、圆形进度和文字生成。文字实测 4 种字体 × 3 种配色 × 4 个字号，含透明、填白、描边和阴影组合。
+- `app/src/androidTest/java/com/perlerbeads/generator/PatternWorkflowTest.kt:54,66,89,99,122,265,294,319,609` 覆盖库存、撤回、导入、重开、重号、圆形进度和文字生成。文字实测 4 种字体 × 3 种配色 × 4 个字号，含透明、填白、描边和阴影组合。
 - `app/src/androidTest/java/com/perlerbeads/generator/PdfOptionsTest.kt:24` 通过 Android PdfRenderer 检查分页镜像、白色号、辅助线和不附统计表。`app/src/test/java/com/perlerbeads/generator/ui/crop/CropAspectRatioTest.kt:92` 覆盖 288 组固定比例拖动。
 - 同日模拟器界面复验，选中 28 格、真实、16 色、自动清理和圆形，进入豆仓再返回，参数均保留。加一格生成 29×29 圆板，共 665 粒。
 
@@ -88,7 +88,7 @@ Gradle 输出 `BUILD SUCCESSFUL`，175 项单元测试通过，无跳过。Andro
 
 - `algorithm/GridSampling.kt:21–22,223–247` 让卡通模式保留连贯的浅色和彩色细线及格心高光。真实模式按面积和透明度计算 Oklab 均值。`algorithm/ColorQuantizer.kt:177` 在真实模式限色时比较替换单个色号的收益，最多交换四次。
 - `algorithm/Pixelation.kt:55–74` 接入三种新模式。`algorithm/PatternMapping.kt:11,81` 分别用于精细还原的保边抖动和易拼模式的邻域优化。`algorithm/PixelSnapper.kt:13,38` 从重复边缘估计格宽，修正取色位置。可从 `ui/crop/CropScreen.kt:87` 使用整图，到 `ui/settings/SettingsScreen.kt:191` 手动采用建议。边缘不足时不推荐格宽。
-- [实时预览](screenshots/pattern-preview.png)在 `ui/settings/SettingsScreen.kt:68` 核对请求，`ui/settings/PatternPreview.kt:60,103` 共用网格和圆框计算预览与用量。极长图超出按堆大小估算的内存预算时提示缩小格数或裁剪。`ui/editor/AppViewModel.kt:343,586` 拒收过期预览和 AI 响应，`ui/editor/EditorScreen.kt:131–132` 随新网格重置视图。
+- [实时预览](screenshots/pattern-preview.png)在 `ui/settings/SettingsScreen.kt:68` 核对请求，`ui/settings/PatternPreview.kt:60,103` 共用网格和圆框计算预览与用量。极长图超出按堆大小估算的内存预算时提示缩小格数或裁剪。`ui/editor/AppViewModel.kt:361,596` 拒收过期预览和 AI 响应，`ui/editor/EditorScreen.kt:164–170` 随新网格重置视图。
 
 ### 卡通和真实怎么选
 
@@ -108,4 +108,12 @@ Gradle 输出 `BUILD SUCCESSFUL`，175 项单元测试通过，无跳过。Andro
 
 `app/src/test/java/com/perlerbeads/generator/algorithm/PatternQualityTest.kt:40,93,107,117,156` 覆盖感知混色、边界白线、彩色线、交点、高光及换色误差。`PixelSnapperTest.kt:37,57` 回归插值与大面积留白。共享编辑、色板、项目、导出及旧采样流程均随全套测试复验。
 
-`app/src/androidTest/java/com/perlerbeads/generator/PatternWorkflowTest.kt:223,273,301,366,401` 覆盖五种模式、圆形统计和过期结果。AI 响应由模拟器本地回环服务提供。1500×1440 合成图生成 50×48、16 色预览末次耗时 982 ms。模拟器手动核对像素画 29×23、385 粒及快速切换后的真实模式 98×65、6370 粒，预览与编辑页一致。未测试真机。
+`app/src/androidTest/java/com/perlerbeads/generator/PatternWorkflowTest.kt:351,401,429,494,529` 覆盖五种模式、圆形统计和过期结果。AI 响应由模拟器本地回环服务提供。1500×1440 合成图生成 50×48、16 色预览末次耗时 982 ms。模拟器手动核对像素画 29×23、385 粒及快速切换后的真实模式 98×65、6370 粒，预览与编辑页一致。未测试真机。
+
+## 八个页面的流程回归
+
+2026-12-26 · DONE · 基线 `693753d`。独立复评无未决 P0/P1。沿用第 46–51 行命令，设备换为 `emulator-5582`。两次构建输出 `BUILD SUCCESSFUL`，单测 193 项通过，失败和跳过均为 0。Android 35 修前 33 项中 1 项失败，修后 `OK (39 tests)`。签名校验输出 `Verifies`。
+- 首页、裁剪和设置页走过相册、拍照、取消、整图、裁剪、五种模式、空色板和空库存。`ui/home/HomeScreen.kt:60` 接入系统拍照，`ui/editor/AppViewModel.kt:878,966,1232` 拒收过期文字结果、提示导入失败并校正照片方向。`PatternWorkflowTest.kt:245,564,586,609` 覆盖异常输入、旋转和文字组合。
+- `ui/palette/PaletteManagerScreen.kt:62,128` 在保存时应用各品牌勾选和色号，返回时丢弃。`ui/projects/ProjectsScreen.kt:50` 删除前确认。`ui/editor/EditorScreen.kt:133,857` 统一两个返回入口。`ui/editor/AppViewModel.kt:1034,1044` 在后台暂存并恢复未保存图纸，不保存原图和撤回栈。实测进程被回收后恢复 1687 粒，见 `PatternWorkflowTest.kt:140,205` 的草稿测试。
+- `algorithm/FloodFill.kt:17` 与 `ui/editor/AppViewModel.kt:489,530` 按圆框编辑。`ui/editor/EditorScreen.kt:221,313` 同步圆框位置并识别静止长按。50×50 卡通样图去背景从 1976 粒变为 829 粒，提示从误报 1671 粒改为 1147 粒。`export/Exporter.kt:296` 写完再发布。核对了两种 PNG 的尺寸和两种尺寸 PDF 的文件头尾，采购清单与图纸 CSV 回导均为 829 粒。
+- `ui/board/BoardWorkScreen.kt:314` 与 `ui/editor/AppViewModel.kt:759` 区分单击、双击，依次寻找未完成板。10×10 图纸从 250% 切换板规格后只勾到目标 A02。`PatternWorkflowTest.kt:224` 覆盖回绕与空板。`ui/editor/EditorScreen.kt:594` 可重新配置 AI 地址。成功和迟到响应使用本地回环服务，分享只到系统选择器，未测真机或线上服务。

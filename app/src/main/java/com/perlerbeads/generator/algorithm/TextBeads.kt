@@ -130,8 +130,13 @@ object TextBeads {
         if (textW <= 0f) return null
         val bmpW = ceil(textW + PAD * 2).toInt().coerceAtLeast(8)
         val bmpH = ceil(metrics.descent - metrics.ascent + PAD * 2).toInt().coerceAtLeast(8)
-        val raw = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-        Canvas(raw).drawText(singleLine, bmpW / 2f, PAD - metrics.ascent, paint)
+        // 过长的文字会先分配远宽于最终网格的位图。按输出所需的采样宽度绘制。
+        val renderWidth = minOf(bmpW, MAX_COLS * 32)
+        val raw = Bitmap.createBitmap(renderWidth, bmpH, Bitmap.Config.ARGB_8888)
+        Canvas(raw).apply {
+            scale(renderWidth.toFloat() / bmpW, 1f)
+            drawText(singleLine, bmpW / 2f, PAD - metrics.ascent, paint)
+        }
 
         // 2. 列数按宽高比推算
         var cols = (bmpW.toDouble() * rows / bmpH).roundToInt().coerceIn(4, MAX_COLS)
